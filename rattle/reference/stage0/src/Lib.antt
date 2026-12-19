@@ -3,13 +3,19 @@
 
 -- The steps of `stage0.sh`. Each runs in a process of its own, and prints a value for later ones.
 
+from Rattle.limits.specs.TheConstants use TUPLE_WIDTH
 from Rattle.syntax.specs.Ast use Ast
+from RattleLanguage.Layout use if_small, shape_of
+from RattleLanguage.Layout.Rules use Arrangement
 from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use bind
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete
 from RattleMini.Source use Source
 from RattleReference.Encoding.BuiltIn use
     Definition, built_ins_at, of_code, of_impl, of_static, of_thread_local, of_type
+from RattleReference.Encoding.Numbering use tuples
 from RattleReference.Macros.Expansion use derive_input, static_input
 from RattleReference.Names.Crates use Crate, add_headers, main_of, resolve_all, root_of
 from RattleReference.Names.Declarations use
@@ -22,7 +28,7 @@ from RattleReference.Names.Items use
 from RattleReference.Names.Queries use call_traits, contents_of
 from RattleReference.Prelude use
     Bool, List, Option, Result, String, Text, [], accepted, count_from, false, filter, find,
-    flat_map, get_or, invalid, is_empty, is_some, length, list_of, map, none, not, only_if,
+    flat_map, get_or, invalid, is_empty, is_some, length, list_of, map, nested, none, not, only_if,
     owner_id, pure, refused, same_list, same_text, skip, some, spells, starting_from, suc, text,
     true, try_map, zero, ℕ, if◌then◌else◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌>>=◌, ◌^◌, ◌||◌,
     ◌∷◌
@@ -323,6 +329,33 @@ built_in_traits items =
 
 abbrev trait_among : List (Text × Id) → String → Id
 trait_among traits name = elim (find (λ it. spells name it.0) traits) [ some it ↦ it.1 | none ↦ 0 ]
+
+abbrev pub wasm_paths : Items → List (Id × Text)
+wasm_paths items = map (λ (it : Item). (it.id, path_of items 16 it.id)) (listed items)
+
+abbrev pub wasm_builtins : Items → List Definition
+wasm_builtins items =
+    let at_id = built_ins_at (trait_among (built_in_traits items)) in
+    flat_map (λ size. at_id (nested tuples size)) (count_from 0 (TUPLE_WIDTH + 1))
+
+abbrev pub LayoutList : Type 0
+LayoutList = List (Option Arrangement)
+
+abbrev pub wasm_layouts : Source → List Concrete → LayoutList
+wasm_layouts source =
+    let declarations = source.declarations in
+    map λ ty. bind (bind (shape_of declarations ty) (if_small declarations)) λ shape. some (record {
+      extent = record {
+        size = shape.size;
+        align = shape.align;
+        inhabited = shape.inhabited;
+        niche = shape.niche;
+      };
+      offsets = map (map λ field. field.offset) shape.variants;
+      tag = shape.tag;
+      tags = shape.tags;
+      untagged = shape.untagged;
+    })
 
 -- Each extern item, and the item whose batch has its code.
 abbrev pub definers : Items → List (Id × Id)

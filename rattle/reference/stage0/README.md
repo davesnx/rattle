@@ -35,3 +35,17 @@ A function with over 500 variables isn't checked after elaboration, so a bug of 
 Lowering's time and memory grow with the square of a function's length, and elaboration's with the product of a guarded pattern's alternatives. In a generic function, a constant array is built again each time that it is indexed.
 
 It is only for programs that the compiler accepts and that don't panic. It checks no borrows, contracts, impl headers, exhaustiveness, `Send` or `Sync`, and an operator that overflows has no defined result, even in the Rust dialect. `bootstrap/README.md` lists what the backend leaves out.
+
+## Experimental WebAssembly output
+
+`stage0.sh --unproved --wasm CRATES OUTPUT CRATE::FUNCTION...` uses Node.js to emit a standalone Wasm module from the reference frontend's MIR. The named functions replace `main` as the roots. Give each a distinct final name and no generic parameters. See the [zlib example](../../examples/zlib/README.md#run-lean-zip-in-a-browser) for the build command and a JavaScript caller.
+
+The [emitter](wasm.mjs) specializes direct calls and trait methods with known implementations. It supports a subset of MIR. Indirect calls, vector operations and Linux services are unsupported. The native backend's proof does not apply. Use the same assumptions as for the reference frontend above, and test each export.
+
+For each reachable named type, AnTT computes the layout from the program's declarations. Use the resulting field offsets and tags when inspecting memory. An enum can store its tag in an unused field value, such as the null address of an optional reference. The [byte-load optimization](loads.mjs) combines adjacent little-endian reads into a single unaligned load with a slice bounds check.
+
+From `rattle/`, run `node --test reference/stage0/wasm.test.mjs` with Node.js 22 and `antt` on `PATH` to check enum layouts, slice reads and wrapping division. To also test the 16-, 32- and 64-bit reads in zlib, set `ZLIB_WORK` to the absolute path of the `WORK` directory from the browser build. This lets the test reuse the compiled crates.
+
+* The module uses 32-bit linear memory addresses. Rattle pointers and `usize` stay 64 bits to agree with constant evaluation. A byte slice is an address and a length, each eight bytes, little-endian. Pass the 32-bit address of this descriptor. Aggregate results use a final output address.
+* Each instance has a 16 MiB stack and up to 512 MiB of linear memory in total. `alloc(size, alignment)` reserves bytes until `reset()`. Individual frees have no effect. Call `reset()` only when no live value refers to those allocations. Copy outputs before resetting and refresh JavaScript views after calls that may grow memory.
+* Panics and exhausted memory can trap. Discard the instance after a trap. Earlier writes may still be visible.

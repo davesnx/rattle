@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # stage0.sh --unproved CRATES OUTPUT: compiles crates to an executable, with nothing but antt.
+# stage0.sh --unproved --wasm CRATES OUTPUT CRATE::FUNCTION...: uses Node to emit Wasm.
 #
 # Each line of the file CRATES has a crate's name, its root file and the earlier crates that it uses.
 # The first is core, and the last has main. antt reads no files, and frees no memory while it
@@ -17,6 +18,16 @@ if [ "${1:-}" != --unproved ]; then
   exit 2
 fi
 shift
+
+wasm=false
+if [ "${1:-}" = --wasm ]; then
+  wasm=true
+  shift
+  if (($# < 3)); then
+    echo "usage: stage0.sh --unproved --wasm CRATES OUTPUT CRATE::FUNCTION..." >&2
+    exit 2
+  fi
+fi
 
 here=$(dirname "$(realpath "$0")") manifest=$(realpath "$1") output=$(realpath "$2")
 rm -f "$output"
@@ -34,8 +45,10 @@ export imports=$here/imports
 source "$here/../../bootstrap/modules.sh"
 
 # The backend's proof comes first, so that a broken one doesn't wait for the front end.
-"$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
-  { cat proof.log >&2; exit 1; }
+if ! $wasm; then
+  "$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
+    { cat proof.log >&2; exit 1; }
+fi
 
 # Writes "104 ∷ 105 ∷" as 'text "hi" ++', which antt checks and loads several times faster.
 with_strings() {
@@ -177,6 +190,11 @@ done | each translate
     print "skipped", $1, path ":", (split($0, quoted, "\"") > 1 ? quoted[2] : "out of fuel")
   }' | tee skipped >&2
 
+unlisted() { [ -z "$1" ] || comm -13 <(sort "$1") <(sort "$2") | sed "s|^|error: ${1##*/} lacks |"; }
+cut -d' ' -f3- skipped | awk '/: its header is refused$/ || !/::_*[a-z][A-Za-z0-9_]*: /' > skipped.paths
+missing=$(unlisted "${SKIPPED:-}" skipped.paths)
+[ -z "$missing" ] || { echo "$missing" >&2; exit 1; }
+
 # search LOW HIGH: a binary search for the batch that has the item `id`.
 search() {
   local middle=$((($1 + $2) / 2))
@@ -185,9 +203,22 @@ search() {
 }
 echo "built_in_traits Every" | step BuiltIn 'List (List ℕ × ℕ)' Every
 echo "definers Every" | step Definers 'List (ℕ × ℕ)' Every
-echo "main_id Every" | evaluate Main ℕ Every
-echo "program_of $limits BuiltIn Definers $(cat Main) (λ id. $(search 0 $((${#cuts[@]} - 1))))" |
+main=0
+if ! $wasm; then
+  echo "main_id Every" | evaluate Main ℕ Every
+  main=$(cat Main)
+fi
+echo "program_of $limits BuiltIn Definers $main (λ id. $(search 0 $((${#cuts[@]} - 1))))" |
   define Whole Source BuiltIn Definers $(printf 'Mir%s ' "${cuts[@]:0:${#cuts[@]}-1}")
+
+if $wasm; then
+  echo "wasm_paths Every" | evaluate Paths 'List (ℕ × List ℕ)' Every
+  echo "wasm_builtins Every" | evaluate Builtins 'List Definition' Every
+  layouts=$(node "$here/wasm.mjs" --layouts "${@:3}")
+  rm -f Layouts
+  echo "$layouts" | evaluate Layouts LayoutList Whole
+  exec node "$here/wasm.mjs" "$output" "${@:3}"
+fi
 
 # The program has every static, even one that only uncompiled code names. The backend wants their ids out of order.
 { grep -oh 'of_static record {id = [0-9]*' src/Mir*.antt || [ $? = 1 ]; } |
@@ -202,10 +233,6 @@ tr -d '\n' < Uncompiled | awk -v RS='[]]' '{ path = ""; for (i = 1; i <= NF; i++
   path != "" { print path }' | sort -u > uncompiled
 sed 's/^/not compiled: /' uncompiled >&2
 
-# unlisted LIST FILE: the lines of FILE that LIST lacks, or has less often.
-unlisted() { [ -z "$1" ] || comm -13 <(sort "$1") <(sort "$2") | sed "s|^|error: ${1##*/} lacks |"; }
-# A function whose body is refused changes no look-up, and one that is needed is missing or uncompiled.
-cut -d' ' -f3- skipped | awk '/: its header is refused$/ || !/::_*[a-z][A-Za-z0-9_]*: /' > skipped.paths
-missing=$(unlisted "${SKIPPED:-}" skipped.paths; unlisted "${UNCOMPILED:-}" uncompiled)
+missing=$(unlisted "${UNCOMPILED:-}" uncompiled)
 [ -z "$missing" ] || { echo "$missing" >&2; exit 1; }
 mv made "$output"

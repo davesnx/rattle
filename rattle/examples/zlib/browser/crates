@@ -1,0 +1,18 @@
+core ../../../library/core/src/lib.rt
+os ../../../library/os/src/lib.rt
+access ../../../library/access/src/lib.rt os
+heap ../../../library/heap/src/lib.rt os
+global ../../../library/global/src/lib.rt
+alloc ../../../library/alloc/src/lib.rt global
+std ../../../library/std/src/lib.rt os access heap global alloc
+bytes ../bytes/src/lib.rt std
+common ../common/src/lib.rt bytes std
+lean_blocks ../../../third_party/lean-zip/lean_blocks/src/lib.rt bytes common std
+lean_matches ../../../third_party/lean-zip/lean_matches/src/lib.rt bytes lean_blocks std
+lean_optimal ../../../third_party/lean-zip/lean_optimal/src/lib.rt bytes lean_blocks std
+lean_deflate ../../../third_party/lean-zip/lean_deflate/src/lib.rt bytes common lean_blocks lean_matches lean_optimal std
+lean_inflate ../../../third_party/lean-zip/lean_inflate/src/lib.rt bytes common std
+checksum ../format/src/adler32.rt std
+codec ../variants/lean_zip/src/lib.rt common lean_deflate lean_inflate std
+zip ../zip/src/lib.rt bytes checksum codec common std
+browser src/lib.rt std zip

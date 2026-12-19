@@ -1,6 +1,7 @@
 /bazel-*
 /build
 /user.bazelrc
+/examples/zlib/browser/zip.wasm
 
 # The enclosing repository ignores names like `build` and `target`, which a module may have.
 !**/src/**

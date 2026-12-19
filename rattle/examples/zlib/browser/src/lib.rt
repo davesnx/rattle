@@ -1,0 +1,14 @@
+pub fn encode(input: &[u8], level: u8, output: &mut [u8]) -> i32 {
+    if output.len() < zip::compress_bound(input.len()) {
+        return -1;
+    }
+    zip::compress(input, level, output) as i32
+}
+
+pub fn decode(input: &[u8], output: &mut [u8]) -> i32 {
+    match zip::decompress(input, output) {
+        Ok(n) => n as i32,
+        Err(zip::Error::TooSmall) => -1,
+        Err(zip::Error::Invalid) => -2,
+    }
+}
