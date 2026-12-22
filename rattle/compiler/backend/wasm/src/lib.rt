@@ -6,15 +6,17 @@
 #![never_panics]
 
 use base::ItemId;
-use mir::BinaryOp::{self, Add, Div, Gt, Lt, Mul, Ne, Sub};
+use mir::BinaryOp::{self, Add, BitAnd, Div, Gt, Lt, Mul, Ne, Rem, Sub};
 use mir::Mode::{Strict, Wrapping};
 use mir::Operand::{Constant, Copy};
-use mir::Rvalue::{Binary, Construct, Extract, Operand};
-use mir::Statement::{Abort, Assign, Bulk, Call, Cond, Return, Unreachable, WithStorage};
+use mir::Rvalue::{AddressOf, Binary, Cast, Construct, Extract, Load, Operand};
+use mir::Statement::{
+    Abort, Assign, Block, Bulk, Call, Cond, Exit, Return, Store, Unreachable, WithStorage,
+};
 use mir::Ty::{Int, NonNull, RawPointer, Unit, Usize};
 use mir::{
     AbortKind, AllStatements, Body, BodyBuf, BulkOp, Entry, Function, FunctionRef, GenericArg,
-    Generics, IntTy, List, PackedFunction, Term, Ty,
+    Generics, IntTy, List, PackedFunction, Place, Projection, Term, Ty,
 };
 use wasm::ValueType::{I32, I64};
 use wasm::{Instruction, Module, Op, ValueType};
@@ -40,6 +42,10 @@ ghost { from RattleWasmOutput.Allocate use code as allocation_code };
 ghost { from RattleWasmOutput.CompressBound use Certificate, Form, bound, stored, unary, wrapper };
 ghost { from RattleWasmOutput.CompressBound use Refines, compress-bound as bound_mir, stored-size as size_mir };
 ghost { from RattleWasmOutput.Decompress use body as decoding, prefix as decode_prefix, suffix as decode_suffix };
+ghost { from RattleWasmOutput.Decompress use header, header-byte as header_byte, header-code as header_code };
+ghost { from RattleWasmOutput.Decompress use tests, validate-header as validate_header, validation-code as validation_code };
+ghost { from RattleWasmOutput.Decompress use payload, payload-code as payload_code };
+ghost { from RattleWasmOutput.Decompress use Subrange, range-body as range_body };
 ghost { from RattleWasmOutput.First use Length };
 ghost { from RattleWasmOutput.Rules use Fetches, Scatter, ShiftGuard, Target, total as word_count };
 ghost { from RattleWasmOutput.Rules use Gets, Packing, Places, Pushes, PushesAll, slot, span, Builds };
@@ -2593,6 +2599,101 @@ fn slice_copy(module: &Module<'_>, index: usize, source: &PackedFunction) -> Opt
     )
 }
 
+fn expected_range() -> BodyBuf
+    ensures { body_of result ≡ range_body }
+{
+    let mut invalid = BodyBuf::new();
+    invalid.push(&Abort(AbortKind::UserAbort));
+    invalid.push(&Unreachable);
+    let mut empty = BodyBuf::new();
+    empty.push(&Assign(5, Extract(Copy(1), 0, 0)));
+    let mut offset = BodyBuf::new();
+    offset.push(&Assign(14, Extract(Copy(0), 0, 0)));
+    offset.push(&Assign(18, Extract(Copy(1), 0, 1)));
+    offset.push(&Assign(16, Extract(Copy(1), 0, 0)));
+    offset.push(&Assign(18, Binary(Sub(Strict), Usize, Copy(18), Copy(14))));
+    offset.push(&Assign(18, Binary(Sub(Strict), Usize, Copy(18), Constant(Usize, 1))));
+    offset.push(&Assign(
+        22,
+        AddressOf(Place {
+            pointer: Copy(16),
+            ty: Int(IntTy::U8),
+            projections: List::new(&[Projection::Further(Copy(14))]),
+        }),
+    ));
+    offset.push(&Assign(
+        13,
+        AddressOf(Place {
+            pointer: Copy(22),
+            ty: Int(IntTy::U8),
+            projections: List::empty(),
+        }),
+    ));
+    offset.push(&Assign(5, Operand(Copy(13))));
+    let mut body = BodyBuf::new();
+    body.push(&Assign(7, Extract(Copy(0), 0, 1)));
+    body.push(&Assign(8, Extract(Copy(1), 0, 1)));
+    body.push(&Assign(6, Binary(Gt, Usize, Copy(7), Copy(8))));
+    body.push(&Cond(Copy(6), invalid.as_body(), Body::empty()));
+    body.push(&Assign(10, Extract(Copy(0), 0, 1)));
+    body.push(&Assign(11, Extract(Copy(0), 0, 0)));
+    body.push(&Assign(4, Binary(Sub(Strict), Usize, Copy(10), Copy(11))));
+    body.push(&Assign(12, Binary(BinaryOp::Eq, Usize, Copy(4), Constant(Usize, 0))));
+    body.push(&Cond(Copy(12), empty.as_body(), offset.as_body()));
+    body.push(&Assign(
+        15,
+        Construct(Ty::Term(1), 0, List::new(&[Copy(5), Copy(4)])),
+    ));
+    body.push(&Assign(18, Extract(Copy(15), 0, 1)));
+    body.push(&Assign(16, Extract(Copy(15), 0, 0)));
+    let fields = [Copy(16), Copy(18)];
+    body.push(&Assign(3, Construct(Ty::Term(1), 0, List::new(&fields))));
+    body.push(&Assign(18, Extract(Copy(3), 0, 1)));
+    body.push(&Assign(16, Extract(Copy(3), 0, 0)));
+    body.push(&Assign(2, Construct(Ty::Term(1), 0, List::new(&fields))));
+    body.push(&Return(Copy(2)));
+    body
+}
+
+fn subrange(module: &Module<'_>, index: usize, source: &PackedFunction) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now →
+            Subrange (model_of module.now) index (function_of source.now)
+    }
+{
+    let function = source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    if !function.body.is_same(&expected_range().as_body()) {
+        return None;
+    }
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32, I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [I64] = narrow(29, locals)? else {
+        return None
+    };
+    same(
+        code,
+        &[
+            32, 1, 33, 11, 32, 3, 33, 12, 32, 11, 32, 12, 75, 33, 10, 32, 10, 4, 64, 0, 0, 5, 11,
+            32, 1, 33, 13, 32, 0, 33, 14, 32, 13, 173, 32, 14, 173, 125, 34, 29, 167, 173, 32, 29,
+            82, 4, 64, 0, 11, 32, 29, 167, 33, 8, 32, 8, 65, 0, 70, 33, 15, 32, 15, 4, 64, 32, 2,
+            33, 9, 5, 32, 0, 33, 17, 32, 3, 33, 22, 32, 2, 33, 20, 32, 22, 173, 32, 17, 173, 125,
+            34, 29, 167, 173, 32, 29, 82, 4, 64, 0, 11, 32, 29, 167, 33, 22, 32, 22, 173, 65, 1,
+            173, 125, 34, 29, 167, 173, 32, 29, 82, 4, 64, 0, 11, 32, 29, 167, 33, 22, 32, 20, 32,
+            17, 106, 33, 26, 32, 26, 33, 16, 32, 16, 33, 9, 11, 32, 9, 32, 8, 33, 19, 33, 18, 32,
+            19, 33, 22, 32, 18, 33, 20, 32, 20, 32, 22, 33, 7, 33, 6, 32, 7, 33, 22, 32, 6, 33, 20,
+            32, 20, 32, 22, 33, 5, 33, 4, 32, 4, 32, 5, 15, 0, 11,
+        ],
+    )
+}
+
 fn instruction(op: BinaryOp, ty: Ty) -> Option<(u8, ValueType, bool)>
     ensures {
         elim result [
@@ -2825,10 +2926,131 @@ fn forward(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
     )
 }
 
+fn header_byte(
+    mut body: Body<'_>,
+    index: u64,
+    offset: u32,
+    value: u32,
+    target: u32,
+) -> Option<Body<'_>>
+    ensures {
+        elim result [
+          | Some rest ↦ body_of body ≡ header_byte index offset value target (body_of rest)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Assign(local, Operand(Constant(Usize, i))) = body.next()? else {
+        return None
+    };
+    if local != offset || i != index {
+        return None;
+    }
+    let Assign(107, Extract(Copy(0), 0, 1)) = body.next()? else {
+        return None
+    };
+    let Assign(105, Extract(Copy(0), 0, 0)) = body.next()? else {
+        return None
+    };
+    let Assign(107, Binary(Sub(Strict), Usize, Copy(107), Copy(at))) = body.next()? else {
+        return None
+    };
+    let Assign(107, Binary(Sub(Strict), Usize, Copy(107), Constant(Usize, 1))) = body.next()? else {
+        return None
+    };
+    let Assign(
+        111,
+        AddressOf(
+            Place {
+                pointer: Copy(105),
+                ty: Int(IntTy::U8),
+                mut projections,
+            },
+        ),
+    ) = body.next()?
+    else {
+        return None
+    };
+    let Projection::Further(Copy(delta)) = projections.next()? else {
+        return None
+    };
+    if at != offset || delta != offset || projections.next().is_some() {
+        return None;
+    }
+    let Assign(
+        byte,
+        Load(
+            Place {
+                pointer: Copy(111),
+                ty: Int(IntTy::U8),
+                projections: mut tail,
+            },
+        ),
+    ) = body.next()?
+    else {
+        return None
+    };
+    let Assign(out, Cast(Int(IntTy::U8), Usize, Copy(source))) = body.next()? else {
+        return None
+    };
+    if byte != value || source != value || out != target || tail.next().is_some() {
+        return None;
+    }
+    Some(body)
+}
+
+fn expected_header_tests() -> BodyBuf
+    ensures { body_of result ≡ tests }
+{
+    let mut next = BodyBuf::new();
+    next.push(&Exit(0));
+    let mut valid = BodyBuf::new();
+    valid.push(&Exit(1));
+    let mut method = BodyBuf::new();
+    method.push(&Assign(24, Binary(BitAnd, Usize, Copy(3), Constant(Usize, 15))));
+    method.push(&Assign(20, Binary(Ne, Usize, Copy(24), Constant(Usize, 8))));
+    method.push(&Cond(Copy(20), Body::empty(), next.as_body()));
+    method.push(&Exit(1));
+    let mut window = BodyBuf::new();
+    window.push_block(&mut method);
+    window.push(&Assign(21, Binary(Gt, Usize, Copy(3), Constant(Usize, 120))));
+    window.push(&Cond(Copy(21), Body::empty(), valid.as_body()));
+    let mut format = BodyBuf::new();
+    format.push_block(&mut window);
+    format.push(&Exit(1));
+    let mut dictionary = BodyBuf::new();
+    dictionary.push_block(&mut format);
+    dictionary.push(&Assign(25, Binary(BitAnd, Usize, Copy(4), Constant(Usize, 32))));
+    dictionary.push(&Assign(22, Binary(Ne, Usize, Copy(25), Constant(Usize, 0))));
+    dictionary.push(&Cond(Copy(22), Body::empty(), valid.as_body()));
+    let mut flags = BodyBuf::new();
+    flags.push_block(&mut dictionary);
+    flags.push(&Exit(1));
+    let mut checksum = BodyBuf::new();
+    checksum.push_block(&mut flags);
+    checksum.push(&Assign(
+        28,
+        Binary(Mul(Strict), Usize, Copy(3), Constant(Usize, 256)),
+    ));
+    checksum.push(&Assign(27, Binary(Add(Strict), Usize, Copy(28), Copy(4))));
+    checksum.push(&Assign(
+        26,
+        Binary(Rem(Strict), Usize, Copy(27), Constant(Usize, 31)),
+    ));
+    checksum.push(&Assign(23, Binary(Ne, Usize, Copy(26), Constant(Usize, 0))));
+    checksum.push(&Cond(Copy(23), Body::empty(), valid.as_body()));
+    let mut invalid = BodyBuf::new();
+    invalid.push_block(&mut checksum);
+    invalid.push(&Return(Constant(Int(IntTy::I32), 4294967294)));
+    let mut guard = BodyBuf::new();
+    guard.push_block(&mut invalid);
+    guard
+}
+
 fn decoder_body(mut outer: Body<'_>, id: ItemId) -> Option<Body<'_>>
     ensures {
         elim result [
-          | Some inner ↦ body_of outer ≡ decoding id (body_of inner)
+          | Some inner ↦ body_of outer ≡ decoding id (header (validate_header (body_of inner)))
           | None ↦ ⊤
         ]
     }
@@ -2867,19 +3089,166 @@ fn decoder_body(mut outer: Body<'_>, id: ItemId) -> Option<Body<'_>>
     if !early.is_empty() || !other.is_empty() {
         return None;
     }
-    Some(inner)
+    let flags = header_byte(inner, 0, 16, 17, 3)?;
+    let mut rest = header_byte(flags, 1, 18, 19, 4)?;
+    let Block(guard) = rest.next()? else {
+        return None
+    };
+    if !guard.is_same(&expected_header_tests().as_body()) {
+        return None;
+    }
+    Some(rest)
 }
 
-fn decoder_code(code: &[u8], index: usize) -> Option<&[u8]>
+fn payload_body(mut body: Body<'_>, len: ItemId, slice: ItemId) -> Option<Body<'_>>
     ensures {
         elim result [
-          | Some inner ↦ (index < 128) × (code.now ≡ decode_prefix index ++ inner.now)
+          | Some rest ↦ body_of body ≡ payload len slice (body_of rest)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Call(29, FunctionRef::Function(measure, mut terms), mut inputs) = body.next()? else {
+        return None
+    };
+    let GenericArg::Known(0) = terms.next()? else {
+        return None
+    };
+    let Copy(0) = inputs.next()? else { return None };
+    if measure != len || terms.next().is_some() || inputs.next().is_some() {
+        return None;
+    }
+    let Assign(5, Binary(Sub(Strict), Usize, Copy(29), Constant(Usize, 4))) = body.next()? else {
+        return None
+    };
+    let Assign(107, Extract(Copy(0), 0, 1)) = body.next()? else {
+        return None
+    };
+    let Assign(105, Extract(Copy(0), 0, 0)) = body.next()? else {
+        return None
+    };
+    let Assign(32, Construct(Ty::Term(1), 0, mut stream)) = body.next()? else {
+        return None
+    };
+    let Copy(105) = stream.next()? else {
+        return None
+    };
+    let Copy(107) = stream.next()? else {
+        return None
+    };
+    let Assign(33, Construct(Ty::Term(8), 0, mut bounds)) = body.next()? else {
+        return None
+    };
+    let Constant(Usize, 2) = bounds.next()? else {
+        return None
+    };
+    let Copy(5) = bounds.next()? else { return None };
+    if stream.next().is_some() || bounds.next().is_some() {
+        return None;
+    }
+    let Call(31, FunctionRef::Function(subrange, mut params), mut args) = body.next()? else {
+        return None
+    };
+    let Copy(33) = args.next()? else { return None };
+    let Copy(32) = args.next()? else { return None };
+    if subrange != slice || params.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(107, Extract(Copy(31), 0, 1)) = body.next()? else {
+        return None
+    };
+    let Assign(105, Extract(Copy(31), 0, 0)) = body.next()? else {
+        return None
+    };
+    let Assign(30, Construct(Ty::Term(1), 0, mut data)) = body.next()? else {
+        return None
+    };
+    let Copy(105) = data.next()? else { return None };
+    let Copy(107) = data.next()? else { return None };
+    if data.next().is_some() {
+        return None;
+    }
+    let Assign(34, Construct(Ty::Term(3), 0, mut bits)) = body.next()? else {
+        return None
+    };
+    let Copy(30) = bits.next()? else { return None };
+    let Constant(Usize, 0) = bits.next()? else {
+        return None
+    };
+    let Constant(Ty::Bool, 0) = bits.next()? else {
+        return None
+    };
+    if bits.next().is_some() {
+        return None;
+    }
+    let Store(
+        Place {
+            pointer: Copy(6),
+            ty: Ty::Term(3),
+            mut projections,
+        },
+        Copy(34),
+    ) = body.next()?
+    else {
+        return None
+    };
+    if projections.next().is_some() {
+        return None;
+    }
+    let Assign(107, Extract(Copy(1), 0, 1)) = body.next()? else {
+        return None
+    };
+    let Assign(105, Extract(Copy(1), 0, 0)) = body.next()? else {
+        return None
+    };
+    let Assign(35, Construct(Ty::Term(2), 0, mut output)) = body.next()? else {
+        return None
+    };
+    let Copy(105) = output.next()? else {
+        return None
+    };
+    let Copy(107) = output.next()? else {
+        return None
+    };
+    let Assign(36, Construct(Ty::Term(4), 0, mut window)) = body.next()? else {
+        return None
+    };
+    let Copy(35) = window.next()? else {
+        return None
+    };
+    let Constant(Usize, 0) = window.next()? else {
+        return None
+    };
+    if output.next().is_some() || window.next().is_some() {
+        return None;
+    }
+    let Store(
+        Place {
+            pointer: Copy(7),
+            ty: Ty::Term(4),
+            projections: mut tail,
+        },
+        Copy(36),
+    ) = body.next()?
+    else {
+        return None
+    };
+    if tail.next().is_some() {
+        return None;
+    }
+    Some(body)
+}
+
+fn decoder_code(code: &[u8], index: usize, slice: u8) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some inner ↦ (index < 128) × (slice < 128) × (code.now ≡ decode_prefix index ++ (header_code ++ (validation_code ++ (payload_code index slice ++ inner.now))))
             × ((middle : List ℕ) × (inner.now ≡ middle ++ decode_suffix))
           | None ↦ ⊤
         ]
     }
 {
-    if index >= 128 {
+    if index >= 128 || slice >= 128 {
         return None;
     }
     let prefix = [
@@ -2956,6 +3325,518 @@ fn decoder_code(code: &[u8], index: usize) -> Option<&[u8]>
         15,
         5,
         11,
+        65,
+        0,
+        33,
+        21,
+        32,
+        1,
+        33,
+        139,
+        1,
+        32,
+        0,
+        33,
+        137,
+        1,
+        32,
+        139,
+        1,
+        32,
+        21,
+        107,
+        33,
+        139,
+        1,
+        32,
+        139,
+        1,
+        173,
+        65,
+        1,
+        173,
+        125,
+        34,
+        146,
+        1,
+        167,
+        173,
+        32,
+        146,
+        1,
+        82,
+        4,
+        64,
+        0,
+        11,
+        32,
+        146,
+        1,
+        167,
+        33,
+        139,
+        1,
+        32,
+        137,
+        1,
+        32,
+        21,
+        106,
+        33,
+        143,
+        1,
+        32,
+        143,
+        1,
+        45,
+        0,
+        0,
+        33,
+        22,
+        32,
+        22,
+        33,
+        5,
+        65,
+        1,
+        33,
+        23,
+        32,
+        1,
+        33,
+        139,
+        1,
+        32,
+        0,
+        33,
+        137,
+        1,
+        32,
+        139,
+        1,
+        173,
+        32,
+        23,
+        173,
+        125,
+        34,
+        146,
+        1,
+        167,
+        173,
+        32,
+        146,
+        1,
+        82,
+        4,
+        64,
+        0,
+        11,
+        32,
+        146,
+        1,
+        167,
+        33,
+        139,
+        1,
+        32,
+        139,
+        1,
+        173,
+        65,
+        1,
+        173,
+        125,
+        34,
+        146,
+        1,
+        167,
+        173,
+        32,
+        146,
+        1,
+        82,
+        4,
+        64,
+        0,
+        11,
+        32,
+        146,
+        1,
+        167,
+        33,
+        139,
+        1,
+        32,
+        137,
+        1,
+        32,
+        23,
+        106,
+        33,
+        143,
+        1,
+        32,
+        143,
+        1,
+        45,
+        0,
+        0,
+        33,
+        24,
+        32,
+        24,
+        33,
+        6,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        2,
+        64,
+        32,
+        5,
+        65,
+        15,
+        113,
+        33,
+        29,
+        32,
+        29,
+        65,
+        8,
+        71,
+        33,
+        25,
+        32,
+        25,
+        4,
+        64,
+        5,
+        12,
+        1,
+        11,
+        12,
+        1,
+        11,
+        32,
+        5,
+        65,
+        248,
+        0,
+        75,
+        33,
+        26,
+        32,
+        26,
+        4,
+        64,
+        5,
+        12,
+        2,
+        11,
+        11,
+        12,
+        1,
+        11,
+        32,
+        6,
+        65,
+        32,
+        113,
+        33,
+        30,
+        32,
+        30,
+        65,
+        0,
+        71,
+        33,
+        27,
+        32,
+        27,
+        4,
+        64,
+        5,
+        12,
+        2,
+        11,
+        11,
+        12,
+        1,
+        11,
+        32,
+        5,
+        65,
+        128,
+        2,
+        108,
+        33,
+        33,
+        32,
+        33,
+        173,
+        32,
+        6,
+        173,
+        124,
+        34,
+        146,
+        1,
+        167,
+        173,
+        32,
+        146,
+        1,
+        82,
+        4,
+        64,
+        0,
+        11,
+        32,
+        146,
+        1,
+        167,
+        33,
+        32,
+        32,
+        32,
+        65,
+        31,
+        112,
+        33,
+        31,
+        32,
+        31,
+        65,
+        0,
+        71,
+        33,
+        28,
+        32,
+        28,
+        4,
+        64,
+        5,
+        12,
+        2,
+        11,
+        11,
+        65,
+        126,
+        35,
+        0,
+        65,
+        32,
+        106,
+        36,
+        0,
+        15,
+        11,
+        11,
+        32,
+        0,
+        32,
+        1,
+        16,
+        index as u8,
+        33,
+        34,
+        32,
+        34,
+        173,
+        65,
+        4,
+        173,
+        125,
+        34,
+        146,
+        1,
+        167,
+        173,
+        32,
+        146,
+        1,
+        82,
+        4,
+        64,
+        0,
+        11,
+        32,
+        146,
+        1,
+        167,
+        33,
+        7,
+        32,
+        1,
+        33,
+        139,
+        1,
+        32,
+        0,
+        33,
+        137,
+        1,
+        32,
+        137,
+        1,
+        32,
+        139,
+        1,
+        33,
+        40,
+        33,
+        39,
+        65,
+        2,
+        32,
+        7,
+        33,
+        42,
+        33,
+        41,
+        32,
+        41,
+        32,
+        42,
+        32,
+        39,
+        32,
+        40,
+        16,
+        slice,
+        33,
+        38,
+        33,
+        37,
+        32,
+        38,
+        33,
+        139,
+        1,
+        32,
+        37,
+        33,
+        137,
+        1,
+        32,
+        137,
+        1,
+        32,
+        139,
+        1,
+        33,
+        36,
+        33,
+        35,
+        32,
+        35,
+        32,
+        36,
+        65,
+        0,
+        65,
+        0,
+        33,
+        46,
+        33,
+        45,
+        33,
+        44,
+        33,
+        43,
+        32,
+        8,
+        32,
+        43,
+        54,
+        0,
+        0,
+        32,
+        8,
+        32,
+        44,
+        54,
+        0,
+        4,
+        32,
+        8,
+        32,
+        45,
+        54,
+        0,
+        8,
+        32,
+        8,
+        32,
+        46,
+        58,
+        0,
+        12,
+        32,
+        3,
+        33,
+        139,
+        1,
+        32,
+        2,
+        33,
+        137,
+        1,
+        32,
+        137,
+        1,
+        32,
+        139,
+        1,
+        33,
+        48,
+        33,
+        47,
+        32,
+        47,
+        32,
+        48,
+        65,
+        0,
+        33,
+        51,
+        33,
+        50,
+        33,
+        49,
+        32,
+        9,
+        32,
+        49,
+        54,
+        0,
+        0,
+        32,
+        9,
+        32,
+        50,
+        54,
+        0,
+        4,
+        32,
+        9,
+        32,
+        51,
+        54,
+        0,
+        8,
     ];
     let suffix = [
         35, 0, 65, 16, 106, 36, 0, 35, 0, 65, 16, 106, 36, 0, 32, 4, 15, 0, 11,
@@ -2970,19 +3851,22 @@ fn decoder_code(code: &[u8], index: usize) -> Option<&[u8]>
 fn decoder(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
     ensures { result ≡ Some tt → Typed module.now → specs.Decoder (model_of module.now) ids }
 {
-    let caller = ids.table.get(ids.decode)?;
+    let caller = *ids.table.get(ids.decode)?;
     let source = caller.source.get();
     let len = ids.table.get(ids.narrow)?;
     let [] = caller.arguments else { return None };
+    let [Argument::Type(Int(IntTy::U8))] = len.arguments else {
+        return None
+    };
     let [2] = len.sizes else { return None };
     if len.width != 1 {
         return None;
     }
-    arguments(*caller, List::new(&[GenericArg::Known(0)]), len.arguments)?;
+    arguments(caller, List::new(&[GenericArg::Known(0)]), len.arguments)?;
     let Entry::Start = source.entry else {
         return None
     };
-    decoder_body(source.body, len.id)?;
+    let body = decoder_body(source.body, len.id)?;
     let (signature, locals, code) = module.definition(ids.decode)?;
     let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
         return None
@@ -2993,7 +3877,16 @@ fn decoder(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
     let [I64] = narrow(146, locals)? else {
         return None
     };
-    decoder_code(code, ids.narrow)?;
+    let index = *code.get(463)?;
+    let slice = ids.table.get(index as usize)?;
+    let [] = slice.arguments else { return None };
+    let [2, 2] = slice.sizes else { return None };
+    if slice.width != 2 {
+        return None;
+    }
+    payload_body(body, len.id, slice.id)?;
+    subrange(module, index as usize, slice.source)?;
+    decoder_code(code, ids.narrow, index)?;
     Some(())
 }
 

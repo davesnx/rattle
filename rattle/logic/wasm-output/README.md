@@ -98,10 +98,12 @@ The three buffer exports require a declared memory maximum of 8192 pages.
 `derived-row` uses that limit, the checked instructions and the program
 lookup to establish the row for each of these instances.
 
-`compress` forwards to `compress_level` with level zero. In `decompress`
-the checker matches both ways of releasing the two stack frames, including
-the early return of `-2` for inputs shorter than eight bytes. In the
-dynamic block reader, [`Fill`](src/Fill.antt) checks the 19-byte code
+`compress` forwards to `compress_level` with level zero. For `decompress`,
+the checker matches the first 585 instruction bytes against the MIR for
+the length and header checks, the payload slice and the initial decoder
+state. It also checks the slice helper and both ways of releasing the two
+stack frames, including the early return of `-2` for inputs shorter than
+eight bytes. In the dynamic block reader, [`Fill`](src/Fill.antt) checks the 19-byte code
 length order, and `indexing` checks the bounds test and address calculation.
 
 [`Wrapper.with-helpers`](src/Wrapper.antt) builds a table from `Rows`.

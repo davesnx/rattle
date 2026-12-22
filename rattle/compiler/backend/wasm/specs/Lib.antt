@@ -40,7 +40,10 @@ from RattleWasm.Typing use i32, i64
 from RattleWasmOutput.Allocate use Ready
 from RattleWasmOutput.Branch use BinaryLeaf, SliceCopy
 from RattleWasmOutput.CompressBound use Refines
-from RattleWasmOutput.Decompress use body as decoding, emits, prefix, slots, suffix
+from RattleWasmOutput.Decompress use
+    Subrange, body as decoding, emits, header, header-code, payload, payload-code, prefix,
+    read-header, sliced, slots, suffix, validate-header, validated-header, validation-code,
+    variables
 from RattleWasmOutput.Fill use Order
 use RattleWasmOutput.Layouts as L
 from RattleWasmOutput.Linking use Row
@@ -66,7 +69,6 @@ from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-
 pub mod Allows
 
 abbrev part-of : FieldPart → L.Part
@@ -658,15 +660,26 @@ Decoder m ids =
     (item len : Instance) × (rest : Mir) × (inner : List ℕ) × (get_elem? ids.table.now ids.decode
       ≡ some item)
     × (get_elem? ids.table.now ids.narrow ≡ some len)
-    × ((function_of item.source.now).body ≡ decoding len.id rest)
+    × (j : ℕ) × (slice : Instance) × ((function_of item.source.now).body
+        ≡ decoding len.id (header (validate-header (payload len.id slice.id rest))))
     × (ids.narrow < 128)
-    × Definition m ids.decode (signature false)
-        (record { locals = repeat 142 i32 ++ [ i64 ]; code = prefix ids.narrow ++ inner })
+    × Definition m ids.decode (signature false) (record {
+      locals = repeat 142 i32 ++ [ i64 ];
+      code =
+          prefix ids.narrow
+          ++ (header-code ++ (validation-code ++ (payload-code ids.narrow j ++ inner)));
+    })
     × ((middle : List ℕ) × (inner ≡ middle ++ suffix))
     × (item.arguments.now ≡ [])
     × (len.sizes.now ≡ [ 2 ])
     × (len.width ≡ 1)
     × resolves (environment item) [ known 0 ] len.arguments.now
+    × (j < 128)
+    × (get_elem? ids.table.now j ≡ some slice)
+    × (slice.arguments.now ≡ [])
+    × (slice.sizes.now ≡ [ 2, 2 ])
+    × (slice.width ≡ 2)
+    × Subrange m j (function_of slice.source.now)
 
 abbrev pub Ports : Model → Buffers → Type 0
 Ports m ids =
@@ -702,19 +715,21 @@ encoder-row m ids program platform Good ports found =
 
 pub decoder-row :
     (m : Model) (ids : Buffers) (program : Program) (platform : Platform)
-    (Good : Store → Memory → Type 0) (entry : Decoder m ids) (locals : List ℕ)
-    → program.functions ids.decoder ≡ some (function_of entry.0.source.now)
+    (Good : Store → Memory → Type 0) (ports : Ports m ids)
+    → program.functions ids.decoder ≡ some (function_of ports.7.0.source.now)
     → ((ctx : Context)
-        → context_of program.declarations (function_of entry.0.source.now) [] ≡ some ctx
+        → context_of program.declarations (function_of ports.7.0.source.now) [] ≡ some ctx
         → Storage (generic 3) 16 4 ctx
           × Storage (generic 4) 12 4 ctx
+          × (Aimed ctx → Encodes ctx (deref (copy 6) (generic 3)) (copy 6) false [ 4, 4, 4, 1 ])
+          × (Aimed ctx → Encodes ctx (deref (copy 7) (generic 4)) (copy 7) false [ 4, 4, 4 ])
           × Emitting 1
               (CallSite ctx (Linked ids.table.now), (Maps m platform Good, ctx))
               (Unit {0})
               (Unit {0})
               (Unit {0})
-              (slots locals)
-              147 32 [] entry.2 entry.3 suffix)
+              (slots variables)
+              147 32 [] ports.7.2 ports.7.3 suffix)
     → Row program platform
         (Linked ids.table.now)
         Good
@@ -726,19 +741,34 @@ pub decoder-row :
         ids.decode
         [ 2, 2 ]
         1
-decoder-row m ids program platform Good entry locals found continue =
-    (function_of entry.0.source.now, signature false,
-      record { locals = repeat 142 i32 ++ [ i64 ]; code = prefix ids.narrow ++ entry.3 }, [],
-      [ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1 ] ++ locals, found, entry.8, refl, refl,
+decoder-row m ids program platform Good ports found inner =
+    let check = ports.7 in
+    let item = check.0 in
+    let len = check.1 in
+    let slice = check.7 in
+    (function_of item.source.now, signature false,
+      record {
+        locals = repeat 142 i32 ++ [ i64 ];
+        code =
+            prefix ids.narrow
+            ++ (header-code ++ (validation-code ++ (payload-code ids.narrow check.6 ++ check.3)));
+      },
+      [], [ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1 ] ++ variables, found, check.10, refl, refl,
       λ ctx built.
-        let rest = continue ctx built in
-        let site : CallSite ctx (Linked ids.table.now) (function entry.1.id [ known 0 ]) ids.narrow
+        let resume = inner ctx built in
+        let call : CallSite ctx (Linked ids.table.now) (function len.id [ known 0 ]) ids.narrow
             [ 2 ] 1 =
-          (represented entry.1,
-            resolved entry.0 entry.1 program.declarations ctx [ known 0 ] (rw entry.10 built)
-              entry.13,
-            (entry.1, entry.5, refl, sym entry.11, sym entry.12)) in
-        rw entry.6 (emits {locals = locals} tt rest.0 rest.1 entry.7 site rest.2))
+          (represented len,
+            resolved item len program.declarations ctx [ known 0 ] (rw check.12 built) check.15,
+            (len, check.5, refl, sym check.13, sym check.14)) in
+        let range : CallSite ctx (Linked ids.table.now) (function slice.id []) check.6 [ 2, 2 ] 2 =
+          (represented slice, rw check.18 λ _. refl, (slice, check.17, refl, sym check.19,
+            sym check.20)) in
+        rw check.8 (
+          emits {locals = variables} tt resume.0 resume.1 check.9 call (
+            read-header tt (
+              validated-header
+                (sliced check.9 check.16 call range tt resume.2 resume.3 resume.4)))))
 
 abbrev pub source : Buffers → Codec → ℕ
 source ids decode = ids.decoder

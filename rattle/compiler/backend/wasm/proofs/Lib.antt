@@ -27,7 +27,7 @@ from Rattle.wasm_output.crate.needs use
     branches-returns-goal, check_bound-returns-goal, composition-returns-in-Copy-goal,
     composition-returns-in-Function-goal, composition-returns-then-first-eq0-goal,
     continuation-returns-in-Block-goal, continuation-returns-in-Load-goal,
-    continuation-returns-in-Loop-goal, continuation-returns-in-Store-goal, decoder-returns-goal,
+    continuation-returns-in-Loop-goal, continuation-returns-in-Store-goal, decoder-returns-2-goal,
     decoder_code-returns-goal, destination-returns-goal, destination-returns-then-index-eq0-goal,
     destination-returns-then-label-goal, direct-returns-goal, direct-returns-in-Ge-goal,
     direct-returns-in-Gt-goal, direct-returns-in-Le-goal, direct-returns-in-Lt-goal,
@@ -1159,13 +1159,15 @@ pub decoder_code-returns {𝓁} : decoder_code-returns-goal {𝓁}
 decoder_code-returns known =
     let rest = known.in_ok-head.field-0.1.now in
     let i = known.in_ok-checked_sub.field-0 in
-    (grind_qf, grind_qf (take-append-drop 73 known.args.code.now), (take i rest,
+    (grind_qf, grind_qf, grind_qf (take-append-drop 585 known.args.code.now), (take i rest,
       grind_qf (take-append-drop i rest)))
 
-pub decoder-returns {𝓁} : decoder-returns-goal {𝓁}
-decoder-returns known _ typed = (known.in_ok-caller.field-0.now, known.in_ok-len.field-0.now,
-    body_of known.in_ok-decoder_body.field-0, known.in_ok-decoder_code.field-0.now, grind_qf,
-    grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+pub decoder-returns-2 {𝓁} : decoder-returns-2-goal {𝓁}
+decoder-returns-2 known _ typed = (known.in_ok-caller.field-0.now, known.in_ok-len.field-0.now,
+    body_of known.in_ok-payload_body.field-0, known.in_ok-decoder_code.field-0.now, grind_qf,
+    grind_qf, known.in_ok-index.field-0.now, known.in_ok-slice.field-0.now, grind_qf, grind_qf,
+    grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+    grind_qf, grind_qf, grind_qf)
 
 pub arithmetic-returns-in-Some {𝓁} : arithmetic-returns-in-Some-goal {𝓁}
 arithmetic-returns-in-Some known _ typed = (reduced, grind_qf)

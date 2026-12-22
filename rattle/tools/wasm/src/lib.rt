@@ -406,16 +406,6 @@ impl<'a> Module<'a> {
         Some(self.bodies.get(index)?.code.as_slice())
     }
 
-    pub fn global(&self, index: usize) -> Option<(ValueType, u64)> {
-        let global = self.globals.get(index)?;
-        Some((global.ty, global.bits))
-    }
-
-    pub fn memory_limits(&self) -> Option<(usize, usize)> {
-        let limits = self.memory?;
-        Some((limits.minimum, limits.maximum))
-    }
-
     pub fn validate(bytes: &'a [u8]) -> Result<Self, Error>
         ensures {
             elim result [
