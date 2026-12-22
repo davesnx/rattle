@@ -1,4 +1,4 @@
-# Wasm interpreter
+# Wasm runner and interpreter
 
 This crate validates a WebAssembly module and runs its exports. It supports a profile of the [Core specification](https://www.w3.org/TR/2026/CRD-wasm-core-2-20261211/), which is the part that Rattle's own `wasm-js` backend emits. Its contracts relate each call to [a model of that profile](../../logic/wasm/src/Lib.antt), written in AnTT.
 
@@ -9,7 +9,17 @@ instance.write_memory(address, input)?;
 let result = instance.invoke("sum", &[Value::I32(address), Value::I32(length)])?;
 ```
 
-`rattle_wasm run --invoke NAME FILE [ARG...]` does the same from a shell, with decimal `i32` and `i64` arguments.
+## Run an export
+
+```sh
+rattle_wasm run [--interpret] [--budget N] --invoke NAME FILE [ARG...]
+```
+
+Pass decimal `i32` or `i64` arguments. Each invocation starts with fresh globals and memory. The default budget is 1,000,000 units. Use `--budget` for larger workloads.
+
+On x86-64 Linux, `//tools/wasm/cli:rattle_wasm` validates the module and compiles it to a native executable on the first call. **The native compiler is unproved. Run it only in a sandbox.** Use `--interpret` to skip compilation and the cache. The separate `//tools/wasm/cli:interpreter` target runs the interpreter without linking the native compiler or its Rust host.
+
+The runner reuses up to 64 executables in `$XDG_CACHE_HOME/rattle_wasm` (default `~/.cache/rattle_wasm`). It checks the module bytes, export index and runner identity on each lookup. Arguments and the budget can change between calls. The runner falls back to the interpreter if compilation, cache access or execution fails. On a native trap it repeats the call in the interpreter to report the fault and location.
 
 ## The profile
 
@@ -75,7 +85,7 @@ For a sequence of calls and host copies, chain each claim's final store to the n
 
 **Not proved**: that a valid module with enough resources is never refused. A call may still return `Results`, `FrameLimit`, `OperandLimit` or `MemoryLimit`, and the contracts say nothing about those. The model also lets `memory.grow` fail at any time, as the specification does.
 
-No operation of the library is restricted to experimental builds: the crate has no `unproved` code, axioms or unchecked cases. The command's `main` and the functions that read the file and parse the arguments are `#[unconfined]`, since they do IO, so they promise nothing themselves.
+The interpreter library has no `unproved` code, axioms or unchecked cases. The claims above exclude the command's `#[unconfined]` I/O, native lowering, executable cache and child process.
 
 ## What is trusted
 

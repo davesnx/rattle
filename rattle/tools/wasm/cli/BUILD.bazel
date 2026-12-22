@@ -1,14 +1,44 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
 
+load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:rules.bzl", "rattle_binary")
 load("//tests:defs.bzl", "verdict_test")
 
+rust_library(
+    name = "wasm_host",
+    srcs = ["host.rs"],
+    crate_root = "host.rs",
+    edition = "2024",
+)
+
 rattle_binary(
     name = "rattle_wasm",
+    srcs = [
+        "src/command.rt",
+        "src/main.rt",
+    ],
+    const_eval = True,
+    o3 = True,
+    proved = False,
+    rust_deps = [":wasm_host"],
+    deps = [
+        "//library/std",
+        "//tools/wasm",
+        "//tools/wasm/aot:wasm_aot",
+    ],
+)
+
+rattle_binary(
+    name = "interpreter",
+    srcs = [
+        "src/command.rt",
+        "src/interpreter.rt",
+    ],
     logic = "//tools/wasm:wasm_logic",
     o3 = True,
+    root = "src/interpreter.rt",
     deps = [
         "//library/std",
         "//tools/wasm",
@@ -16,8 +46,8 @@ rattle_binary(
 )
 
 verdict_test(
-    name = "rattle_wasm_verdict_test",
-    program = ":rattle_wasm",
+    name = "interpreter_verdict_test",
+    program = ":interpreter",
 )
 
 sh_test(

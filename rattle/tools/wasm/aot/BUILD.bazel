@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel:rules.bzl", "rattle_library")
 load("//compiler/test-harness:defs.bzl", "printing_test")
 
 # Not proved, so run it only in a sandbox.
-printing_test(
-    name = "lowered",
+rattle_library(
+    name = "wasm_aot",
+    srcs = ["src/lib.rt"],
     const_eval = True,
-    in_source = True,
     proved = False,
     deps = [
         "//compiler/backend/abi/layout",
@@ -18,6 +19,20 @@ printing_test(
         "//compiler/backend/codegen/optimizing:o3",
         "//compiler/base",
         "//compiler/mir",
+        "//library/std",
+        "//tools/wasm",
+    ],
+)
+
+printing_test(
+    name = "lowered",
+    srcs = ["src/main.rt"],
+    const_eval = True,
+    in_source = True,
+    proved = False,
+    deps = [
+        ":wasm_aot",
+        "//compiler/backend/codegen/baseline/tests/programs:test_programs",
         "//library/std",
         "//tools/wasm",
     ],

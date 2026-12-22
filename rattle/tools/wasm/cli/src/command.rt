@@ -1,0 +1,147 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use wasm::{Fault, Kind, MAX_BYTES, Module, Value, ValueType};
+
+#[unconfined]
+pub fn main() -> ExitCode {
+    let Err(message) = run() else {
+        return ExitCode::SUCCESS;
+    };
+    let _ = io::stderr().write_all(format!("error: {message}\n").as_bytes());
+    ExitCode::FAILURE
+}
+
+#[unconfined]
+fn read_module(path: &str) -> Result<Vec<u8>, String> {
+    let mut file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|error| format!("{path}: {error}"))?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        if count > MAX_BYTES.saturating_sub(bytes.len()) {
+            return Err(format!("{path}: module exceeds {MAX_BYTES} bytes"));
+        }
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+}
+
+fn diagnostic(fault: Fault) -> String {
+    match fault {
+        Fault::Unreachable { function, offset } => {
+            format!("unreachable in function {function} at byte {offset:#x}")
+        }
+        Fault::Results => String::from("unsupported multi-result export"),
+        Fault::DivideByZero { function, offset } => {
+            format!("integer divide by zero in function {function} at byte {offset:#x}")
+        }
+        Fault::MemoryBounds { function, offset } => {
+            format!("out of bounds memory access in function {function} at byte {offset:#x}")
+        }
+        Fault::DataBounds(index) => format!("data segment {index} is out of bounds"),
+        Fault::MemoryLimit => String::from("cannot allocate initial memory"),
+        Fault::HostBounds => String::from("host copy out of bounds"),
+        Fault::NoMemory => String::from("no memory"),
+        Fault::MissingExport => String::from("missing export"),
+        Fault::Arity => String::from("wrong number of arguments"),
+        Fault::ArgumentType => String::from("wrong argument type"),
+        Fault::Budget => String::from("work budget exhausted"),
+        Fault::FrameLimit => String::from("call frame limit exceeded"),
+        Fault::OperandLimit => String::from("operand stack limit exceeded"),
+        Fault::InvalidState => String::from("inconsistent interpreter state"),
+    }
+}
+
+#[unconfined]
+fn run() -> Result<(), String> {
+    let mut args = std::env::try_args().map_err(|_| String::from("arguments must be UTF-8"))?;
+    args.next();
+    let usage = "usage: rattle_wasm run [--interpret] [--budget N] --invoke NAME FILE [ARG...]";
+    if args.next().as_deref() != Some("run") {
+        return Err(String::from(usage));
+    }
+    let mut option = args.next();
+    let interpret = option.as_deref() == Some("--interpret");
+    if interpret {
+        option = args.next();
+    }
+    let mut budget = wasm::DEFAULT_BUDGET;
+    if option.as_deref() == Some("--budget") {
+        let text = args.next().ok_or_else(|| String::from(usage))?;
+        budget = text
+            .parse::<usize>()
+            .map_err(|_| format!("invalid budget: {text}"))?;
+        option = args.next();
+    }
+    if option.as_deref() != Some("--invoke") {
+        return Err(String::from(usage));
+    }
+    let name = args.next().ok_or_else(|| String::from(usage))?;
+    let path = args.next().ok_or_else(|| String::from(usage))?;
+    let bytes = read_module(&path)?;
+    let module = Module::validate(&bytes).map_err(|error| {
+        let reason = match error.kind {
+            Kind::Malformed => "malformed module",
+            Kind::Invalid => "invalid module",
+            Kind::Unsupported => "unsupported feature",
+            Kind::Limit => "validation limit exceeded",
+        };
+        format!("{path}: {reason} at byte {:#x}", error.offset)
+    })?;
+    let index = module
+        .export(&name)
+        .ok_or_else(|| format!("missing export: {name}"))?;
+    let signature = module
+        .signature(index)
+        .ok_or_else(|| diagnostic(Fault::InvalidState))?;
+    let mut values = Vec::new();
+    for ty in &signature.parameters {
+        let text = args.next().ok_or_else(|| diagnostic(Fault::Arity))?;
+        let value = match *ty {
+            ValueType::I32 => {
+                let n = text
+                    .parse::<i32>()
+                    .map_err(|_| format!("invalid i32: {text}"))?;
+                Value::I32(n.cast_unsigned())
+            }
+            ValueType::I64 => {
+                let n = text
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid i64: {text}"))?;
+                Value::I64(n.cast_unsigned())
+            }
+            ValueType::F32 => return Err(String::from("unsupported f32 argument")),
+        };
+        values.push(value);
+    }
+    if args.next().is_some() {
+        return Err(diagnostic(Fault::Arity));
+    }
+    let result = if !interpret
+        && let Some(result) = crate::native(&bytes, &module, index, &values, budget)
+    {
+        result
+    } else {
+        let mut instance = module.instantiate().map_err(diagnostic)?;
+        instance
+            .invoke_with_budget(&name, &values, budget)
+            .map_err(diagnostic)?
+    };
+    let output = match result {
+        Some(Value::I32(n)) => format!("{}\n", n.cast_signed()),
+        Some(Value::I64(n)) => format!("{}\n", n.cast_signed()),
+        Some(Value::F32(_)) => return Err(String::from("unsupported f32 result")),
+        None => return Ok(()),
+    };
+    io::stdout()
+        .write_all(output.as_bytes())
+        .map_err(|error| format!("stdout: {error}"))
+}

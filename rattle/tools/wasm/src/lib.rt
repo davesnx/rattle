@@ -9,7 +9,7 @@ mod memory;
 mod validate;
 
 use binary::Reader;
-pub use execute::{Fault, Instance, Value};
+pub use execute::{DEFAULT_BUDGET, Fault, Instance, Value};
 
 ghost { from RattleWasm.Binary use Signed32, Signed64, Unsigned, Unsigned64 };
 ghost { from RattleWasm.Module use Decodes, Index, Valid, Vector, magic, Module as Model };

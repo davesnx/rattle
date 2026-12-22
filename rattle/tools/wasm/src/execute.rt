@@ -8,7 +8,7 @@ use self::Fault::InvalidState;
 use self::Value::{F32, I32, I64};
 
 const MAX_FRAMES: usize = 128;
-const DEFAULT_BUDGET: usize = 1_000_000;
+pub const DEFAULT_BUDGET: usize = 1_000_000;
 
 ghost { from RattleWasm.Control use BranchReady, Taken };
 ghost { from RattleWasm.Machine use Instantiated, Invocation, Written, blank };

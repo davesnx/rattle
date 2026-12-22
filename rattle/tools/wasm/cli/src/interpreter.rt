@@ -1,0 +1,17 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![targets("x86_64-linux")]
+
+mod command;
+
+use wasm::{Module, Value};
+
+fn native(_: &[u8], _: &Module<'_>, _: usize, _: &[Value], _: usize) -> Option<Option<Value>> {
+    None
+}
+
+#[unconfined]
+fn main() -> std::process::ExitCode {
+    command::main()
+}
