@@ -39,16 +39,6 @@ With Node.js 22 installed, give your agent this prompt:
 
 For a change of your own, give the agent an export name, its contract and a boundary case. Ask it to keep the contract fixed and report any open proof goals. The [Wasm integration tests](rattle/tests/unproved/wasm.test.mjs) show how to exercise an export from JavaScript.
 
-## Decisions we made
-
-**Choose the target before evaluating constants.** The machine running the compiler has 64-bit pointers. `wasm-js` has 32-bit pointers. Even a constant like the size of `usize` depends on that choice. We use the target's layout when computing constants, placing data in memory and emitting instructions.
-
-**Start from exports.** A browser calls a library many times and chooses the order. We let the caller name each entry point with `--wasm-export` at build time and `--invoke` at run time. There's no need for a synthetic `main`.
-
-**Share one Wasm model.** The runner and checker need to agree on what the bytes mean. Keeping their proofs separate lets us ask two different questions: did the interpreter follow the module, and did the compiler preserve the program? We limited the [supported instructions and host features](rattle/tools/wasm/README.md#the-profile) to a subset we could model and exercise with zlib.
-
-**Start fresh after a trap.** A Wasm trap stops execution but leaves earlier memory writes in place. The [JavaScript adapter](rattle/examples/zlib/browser/codec.mjs) discards the instance after a trap and creates a new one on the next call. For ordinary errors, like a short output buffer, it keeps partial output private and reuses the instance.
-
 ## Scope and license
 
 This is research software. The proofs cover the [interpreter library](rattle/tools/wasm/README.md#what-is-trusted) and [specific output checks](rattle/logic/wasm-output/src/Lib.antt). They don't certify arbitrary compiler output, the [full Wasm codec](rattle/logic/wasm-output/README.md) or a browser's engine. Rattle and AnTT have [known safety gaps](rattle/docs/THREAT_MODEL.md). Keep them out of production and use trusted inputs and caches only.
