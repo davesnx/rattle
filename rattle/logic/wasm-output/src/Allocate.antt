@@ -2,10 +2,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from RattleDenotation.Context use Context as Running
+from RattleDenotation.Context use Context as Running, concrete
+from RattleDenotation.Expressions use Locals, evaluate
 from RattleLanguage.MemoryOp use map_pages
-from RattleLanguage.Syntax use assign, copy, intrinsic, map_pages as mapping, skip, ◌⨾◌
+from RattleLanguage.Options use repeat
+from RattleLanguage.Syntax use
+    Body, FunctionId, Statement, abort, add, addr, assign, binary, call, constant, construct, copy,
+    div, eq, extract, function, generic, int, intrinsic, map_pages as mapping, mul, operand, return,
+    size_of, skip, strict, u32, u8, unreachable, user_abort, usize, ◌⨾◌
 from RattleLanguage.Target use Target
+from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Pointer
 from RattleMemory.Memory use Memory, perform_memory
 from RattleMemory.Result use done
@@ -15,15 +21,18 @@ from RattleWasm.Machine use
     Config, Frame, Label, Step, Store, active, block, branch, branch-if, end, exit, frame,
     global-get, global-set, if-skipped, if-taken, memory-fill, memory-grow, memory-refuse,
     memory-size, pages, plain, stay
-from RattleWasm.Module use Limits, Module
+from RattleWasm.Module use Code, Limits, Module
 from RattleWasm.Numeric use add32, eq32, eqz32, gtu32, i32, shl32, shr32, sub32
 from RattleWasm.Typing use
-    Context, Expression, Labels, binary-op, br, br-if, const, discard as pop, end as stop, get,
-    global-get as read-global, global-set as write-global, if-then, memory-fill as fill,
-    memory-grow as grow-by, memory-size as size-of, next, tee, unary-op
+    Context, Expression, Labels, Signature, binary-op, br, br-if, const, discard as pop,
+    end as stop, get, global-get as read-global, global-set as write-global, i64, if-then,
+    memory-fill as fill, memory-grow as grow-by, memory-size as size-of, next, tee, trap, unary-op
+from RattleWasmOutput.Operators use Aimed, added-word, divided-word, equal-word, multiplied-word
 from RattleWasmOutput.Rules use
-    Agree, Emits, Maps, Reaches, done as emitted, here, join, mapped-value, maps, ones, set-other,
-    set-same, spared, stack-pointer, then, total
+    Agree, Emits, Maps, Reaches, Sites, aborts, assigns, calls, checks, computes, conds, constructs,
+    copied, done as emitted, exposes, here, join, mapped-value, maps, no-gets, no-sets, none-pushed,
+    one-get, one-pushed, picks, place-one, returns, set-other, set-same, sets, sized, spared,
+    stack-pointer, then, total, worded
 from RattleWasmOutput.Runs use Request, heap-end
 from RattleWasmOutput.Stack use
     Allocation, Buffered, Stacked, allocated, buffered-map, choose-map, enlarged, extend, growth,
@@ -42,9 +51,9 @@ abbrev pub Index : List ℕ → ℕ → Type 0
 Index bytes slot = (tail : List ℕ) → Unsigned 5 (bytes ++ tail) slot tail
 
 abbrev pub Size : ℕ → Module → List ℕ → ℕ → List ℕ → Type 0
-Size arity m operand n ls =
+Size arity m bytes n ls =
     (rest stack : List ℕ) (labels : List Label) (cs : List Frame) (st : Store)
-    → Step m (active (frame arity (operand ++ rest) stack ls labels) cs st)
+    → Step m (active (frame arity (bytes ++ rest) stack ls labels) cs st)
         (active (frame arity rest (n ∷ stack) ls labels) cs st)
 
 abbrev pub address : Option ℕ → ℕ
@@ -481,32 +490,163 @@ mod _ {c : Context} {types : Labels} (idx tail : List ℕ) (slot : ℕ) (index :
         (ran.0, mapped-store st size choice plan.0 plan.1, address choice, kept.0, kept.1, safe,
           preserves st size plan.0 plan.1 choice, rw ran.2 result, ran.6)
 
+abbrev pub signature : Signature
+signature = record { parameters = [ i32 ]; results = [ i32, i32 ] }
+
 abbrev context : Context
 context = record {
   functions = [];
-  locals = [ i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32,
-      i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 ];
-  results = [ i32 ];
+  locals = repeat 27 i32 ++ [ i64 ];
+  results = signature.results;
   globals = [ record { mutable = true; scalar = i32 }, record { mutable = true; scalar = i32 } ];
   memory = true;
 }
 
-pub codec-site :
-    {m : Module} {l : Limits} {ctx : Running} (platform : Target) (initial : Store) (p n q k : ℕ)
+abbrev pub work : FunctionId → Body
+work maximum =
+    assign 6 (size_of (generic 0))
+    ⨾ assign 3 (binary (mul strict) usize (copy 0) (copy 6))
+    ⨾ assign 9 (binary (add strict) usize (copy 3) (constant usize 65535))
+    ⨾ assign 8 (binary (div strict) usize (copy 9) (constant usize 65536))
+    ⨾ call 7 (function maximum []) [ copy 8, constant usize 1 ]
+    ⨾ assign 4 (binary (mul strict) usize (copy 7) (constant usize 65536))
+    ⨾ assign 5 (intrinsic mapping [ copy 4 ])
+    ⨾ assign 12 (operand (copy 5))
+    ⨾ assign 11 (intrinsic addr [ copy 12 ])
+    ⨾ assign 10 (binary eq usize (copy 11) (constant usize 0))
+    ⨾ Statement.cond (copy 10) (abort user_abort ⨾ unreachable ⨾ skip) skip
+    ⨾ assign 15 (operand (copy 5))
+    ⨾ assign 14 (construct (generic 2) 0 [ copy 15, copy 0 ])
+    ⨾ assign 18 (extract (copy 14) 0 1)
+    ⨾ assign 16 (extract (copy 14) 0 0)
+    ⨾ assign 2 (construct (generic 2) 0 [ copy 16, copy 18 ])
+    ⨾ assign 18 (extract (copy 2) 0 1)
+    ⨾ assign 16 (extract (copy 2) 0 0)
+    ⨾ assign 1 (construct (generic 2) 0 [ copy 16, copy 18 ])
+    ⨾ return (copy 1)
+    ⨾ skip
+
+abbrev tail : List ℕ
+tail = [ 33, 7, 32, 7, 33, 14, 32, 14, 33, 13, 32, 13, 65, 0, 70, 33, 12, 32, 12, 4, 64, 0, 0, 5,
+    11, 32, 7, 33, 17, 32, 17, 32, 0, 33, 16, 33, 15, 32, 16, 33, 20, 32, 15, 33, 18, 32, 18, 32,
+    20, 33, 4, 33, 3, 32, 4, 33, 20, 32, 3, 33, 18, 32, 18, 32, 20, 33, 2, 33, 1, 32, 1, 32, 2, 15,
+    0, 11 ]
+
+abbrev pub entry : ℕ → ℕ → Code
+entry size index = record {
+  locals = repeat 26 i32 ++ [ i64 ];
+  code =
+      [ 65, size, 33, 8, 32, 0, 173, 32, 8, 173, 126, 34, 27, 167, 173, 32, 27, 82, 4, 64, 0, 11,
+        32, 27, 167, 33, 5, 32, 5, 173, 65, 255, 255, 3, 173, 124, 34, 27, 167, 173, 32, 27, 82, 4,
+        64, 0, 11, 32, 27, 167, 33, 11, 32, 11, 65, 128, 128, 4, 110, 33, 10, 32, 10, 65, 1, 16,
+        index, 33, 9, 32, 9, 173, 65, 128, 128, 4, 173, 126, 34, 27, 167, 173, 32, 27, 82, 4, 64, 0,
+        11, 32, 27, 167, 33, 6 ]
+      ++ code [ 32, 6 ] [ 26 ] tail;
+}
+
+abbrev pub widths : List ℕ
+widths = [ 2, 2 ] ++ repeat 10 1 ++ [ 0, 2 ] ++ repeat 9 1
+
+abbrev pub Element : Running → ℕ → Type 0
+Element ctx size =
+    ((concrete ctx (generic 0) ≡ some (scalar (int u8))) × (size ≡ 1))
+    ⊎ ((concrete ctx (generic 0) ≡ some (scalar (int u32))) × (size ≡ 4))
+
+element-size : {ctx : Running} {size : ℕ}
+    → Aimed ctx
+    → Element ctx size
+    → (locals : Locals)
+    → evaluate ctx locals (size_of (generic 0))
+      ≡ evaluate ctx locals (operand (constant usize size))
+element-size aimed (inl (ty, width)) locals = rw (ty, width, aimed) refl
+element-size aimed (inr (ty, width)) locals = rw (ty, width, aimed) refl
+
+page : {rest : List ℕ} → Signed32 5 (128 ∷ 128 ∷ 4 ∷ rest) 65536 rest
+page = more omega omega omega (more omega omega omega (positive omega omega λ e. omega))
+
+overflow : {rest : List ℕ} → Expression context [ [] ] 11 (0 ∷ 11 ∷ rest) [] [] rest
+overflow = next trap stop
+
+pub codec-site : {m : Module} {l : Limits} (platform : Target) (initial : Store) (p n q k : ℕ)
     → length initial.memory ≡ pages initial.memory * 65536
     → m.memory ≡ some l
     → l.maximum ≡ 8192
-    → Emits 1
-        (λ _ _ _ _. ⊥, (Maps m (platform, pages initial.memory) (Buffered initial p n q k), ctx))
-        ⊥ ⊥ ⊥
-        (ones 26)
-        27 []
-        (assign 7 (intrinsic mapping [ copy 6 ]) ⨾ skip)
-        (code [ 32, 6 ] [ 26 ] [ 33, 7 ])
-        []
+    → Maps m
+        (platform, pages initial.memory)
+        (Buffered initial p n q k)
+        (1 ∷ widths)
+        28 6
+        (code [ 32, 6 ] [ 26 ] tail)
+        tail
 codec-site {m} platform initial p n q k exact stored max =
-    maps
-      (buffered-site {c = context} {types = []} [ 26 ] [ 33, 7 ] 26 (λ rest. byte omega) refl refl
-        refl [ 6 ] 6 (λ rest. byte omega) refl {m = m} platform initial p n q k (ones 26) 27 exact
-        stored max omega omega omega)
-      refl (byte omega) refl omega emitted
+    buffered-site {c = context} {types = []} [ 26 ] tail 26 (λ rest. byte omega) refl refl refl
+      [ 6 ] 6 (λ rest. byte omega) refl {m = m} platform initial p n q k (1 ∷ widths) 28 exact
+      stored max omega omega omega
+
+pub zeros-emits :
+    {sites : Sites} {reads writes stacks : Type 0} {maximum : FunctionId} {size index : ℕ}
+    → Aimed sites.1.1
+    → Element sites.1.1 size
+    → index < 128
+    → sites.0 (function maximum []) index [ 1, 1 ] 1
+    → sites.1.0 (1 ∷ widths) 28 6 (code [ 32, 6 ] [ 26 ] tail) tail
+    → Emits 2 sites reads writes stacks (1 ∷ widths) 28 [] (work maximum) (entry size index).code []
+zeros-emits {sites} {size = size} aimed element fits link site =
+    let narrow : size < 64 = elim element [ inl e ↦ omega e.1 | inr e ↦ omega e.1 ] in
+    sized (element-size {ctx = sites.1.1} aimed element) (
+      assigns (worded (small narrow)) (byte omega) refl omega (
+        checks multiplied-word (copied refl (one-get (byte omega) no-gets))
+          (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
+          (byte omega) (byte omega) refl omega omega omega
+          (checks added-word (copied refl (one-get (byte omega) no-gets)) (worded padding)
+            (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega omega
+            (computes divided-word (copied refl (one-get (byte omega) no-gets)) (worded page)
+              (byte omega) refl omega
+              (calls
+                (one-pushed (copied refl (one-get (byte omega) no-gets))
+                  (one-pushed (worded (small omega)) none-pushed))
+                (byte fits) (place-one no-sets (byte omega)) refl omega link
+                (checks multiplied-word (copied refl (one-get (byte omega) no-gets)) (worded page)
+                  (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega
+                  omega
+                  (maps site refl (byte omega) refl omega (
+                    assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
+                      sets (exposes (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
+                        omega
+                        (computes equal-word (copied refl (one-get (byte omega) no-gets))
+                          (worded (small omega)) (byte omega) refl omega
+                          (conds {c = context} {ls' = []}
+                            (copied refl (one-get (byte omega) no-gets))
+                            (next (trap {after = []}) (next trap stop)) stop aborts emitted
+                            (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+                              omega
+                              (constructs {sizes = [ 1, 1 ]}
+                                (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                  one-pushed (copied refl (one-get (byte omega) no-gets))
+                                    none-pushed))
+                                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                                omega
+                                (sets (picks refl omega (byte omega)) (byte omega) refl omega (
+                                  sets (picks refl omega (byte omega)) (byte omega) refl omega (
+                                    constructs {sizes = [ 1, 1 ]}
+                                      (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                        one-pushed (copied refl (one-get (byte omega) no-gets))
+                                          none-pushed))
+                                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl
+                                      omega omega
+                                      (sets (picks refl omega (byte omega)) (byte omega) refl omega
+                                        (sets (picks refl omega (byte omega)) (byte omega) refl
+                                          omega
+                                          (constructs {sizes = [ 1, 1 ]}
+                                            (one-pushed (copied refl (one-get (byte omega) no-gets))
+                                              (one-pushed
+                                                (copied refl (one-get (byte omega) no-gets))
+                                                none-pushed))
+                                            (place-one (place-one no-sets (byte omega))
+                                              (byte omega))
+                                            refl omega omega
+                                            (returns (
+                                              copied refl (
+                                                one-get (byte omega) (
+                                                  one-get (byte omega)
+                                                    no-gets)))))))))))))))))))))))

@@ -84,7 +84,7 @@ positive : (v : Value) (ws : List ℕ) → words v ≡ some ws → 0 < length ws
 positive v [] e = absurd grind
 positive v (x ∷ xs) e = omega
 
-uncons : (first : Value) (rest : Values) (ws : List ℕ)
+pub uncons : (first : Value) (rest : Values) (ws : List ℕ)
     → flat (next_value first rest) ≡ some ws
     → (ns ms : List ℕ) × (words first ≡ some ns)
       × (flat rest ≡ some ms)

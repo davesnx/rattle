@@ -616,22 +616,26 @@ read-little (suc n) bytes b (v ∷ raw) inside has did =
         (grind (sum, head.0, (ih h e).0), omega (sum, head.1, (ih h e).1, pow-suc 256 n))
 
 stacked-read : {extra : List ℕ} → ReadsDigits (Stacked extra)
-stacked-read st mem pointer size bytes b good positive read did =
+stacked-read st mem pointer size align start width bytes b good positive fits read did =
     let from =
-      loaded-from mem pointer size bytes positive (unaligned pointer.address size _ read) in
+      loaded-from mem pointer size bytes (omega (positive, fits))
+        (unaligned pointer.address align _ read) in
     let held = good.4 from.0 from.1 from.2 from.3 in
-    let inside : pointer.address + size ≤ length st.memory = grind (from.4, held.0.0) in
-    let raw = drop pointer.address st.memory in
+    let base = pointer.address + start in
+    let inside : base + width ≤ length st.memory = grind (from.4, held.0.0, fits) in
+    let raw = drop base st.memory in
     let r =
-      read-little size bytes b raw (omega (lengths, inside))
+      read-little width (from_offset start bytes) b raw (omega (lengths, inside))
         (λ i v p under is.
+          let same : base + i ≡ pointer.address + (start + i) = omega in
           let at =
-            held.2 (pointer.address + i) v p (grind (under, from.4)) (sym (from.5 i under) ∙ is) in
+            held.2 (base + i) v p (grind (under, from.4, fits))
+              (rw same (sym (from.5 (start + i) (omega (under, fits))) ∙ is)) in
           (grind (lengths, elements, at, under, inside, get_elem?-eq-get_or raw 0,
               get_elem?-eq-get_or st.memory 0),
             good.3 _ _ at))
         did in
-    (inside, r.0, r.1)
+    (inside, r.0, r.1, grind (from.4, held.0.1, positive, fits))
 
 scattered : (ns ws : List ℕ) (a : ℕ) (st : Store)
     → a + total ns ≤ length st.memory
@@ -679,14 +683,18 @@ scattered (n ∷ ns) (x ∷ xs) a st fits good =
 
 stacked-fields : {extra : List ℕ} → WritesFields (Stacked extra)
 stacked-fields st mem mem' pointer size align bytes ns ws good positive stored fits encoded =
-    stacked-write st mem mem' pointer size bytes (scatter ns ws pointer.address st.memory) good
-      positive (unaligned pointer.address align _ stored)
-      λ inside.
-        let r = scattered ns ws pointer.address st (omega (fits, inside)) good.3 in
-        (r.0, r.1, λ i no. r.2 i (grind (fits, no)),
-          λ i v p yes is.
-            let shift : pointer.address + (i - pointer.address) ≡ i = grind yes in
-            rw shift at (r.3 (i - pointer.address) v (encoded _ v p (grind yes) is)))
+    let did = unaligned pointer.address align _ stored in
+    let r =
+      stacked-write st mem mem' pointer size bytes (scatter ns ws pointer.address st.memory) good
+        positive did
+        λ inside.
+          let r = scattered ns ws pointer.address st (omega (fits, inside)) good.3 in
+          (r.0, r.1, λ i no. r.2 i (grind (fits, no)),
+            λ i v p yes is.
+              let shift : pointer.address + (i - pointer.address) ≡ i = grind yes in
+              rw shift at (r.3 (i - pointer.address) v (encoded _ v p (grind yes) is))) in
+    let into = stored-into mem mem' pointer size bytes positive did in
+    (r.0, r.1, grind (into.4, (good.4 into.0 into.1 into.2 into.3).0.1))
 
 pub stacked-ops : {extra : List ℕ} → StackOps (Stacked extra)
 stacked-ops = (stacked-release, stacked-fill,
@@ -1058,7 +1066,8 @@ mod _ (initial : Store) (p n q m : ℕ) where
         (r.0, r.1, (good.0, good.1, good.2, r.2, write-pin mem mem' to size bytes good.4 stored,
           cursor-write mem mem' to size bytes stored ∙ good.5,
           subst (λ len. Capacity len good.0) (grind (lengths, r.0, r.1)) good.6)),
-      λ st mem pointer size bytes b good. stacked-read st mem pointer size bytes b good.3,
+      λ st mem pointer size align start width bytes b good.
+        stacked-read st mem pointer size align start width bytes b good.3,
       λ st mem mem' pointer size align bytes ns ws good positive stored fits encoded.
         let r =
           stacked-fields st mem mem' pointer size align bytes ns ws good.3 positive stored fits
@@ -1066,9 +1075,10 @@ mod _ (initial : Store) (p n q m : ℕ) where
         let put : store_bytes mem pointer size 1 bytes ≡ done mem' =
           unaligned pointer.address align _ stored in
         (r.0, (good.0, good.1, good.2, r.1, write-pin mem mem' pointer size bytes good.4 put,
-          cursor-write mem mem' pointer size bytes put ∙ good.5,
-          subst (λ len. Capacity len good.0)
-            (sym (scattered ns ws pointer.address st (omega (fits, r.0)) good.3.3).0) good.6)))
+            cursor-write mem mem' pointer size bytes put ∙ good.5,
+            subst (λ len. Capacity len good.0)
+              (sym (scattered ns ws pointer.address st (omega (fits, r.0)) good.3.3).0) good.6),
+          r.2))
 
   pub choose-map :
       (st : Store) (mem : Memory) (size : ℕ) (choice : Option ℕ) (good : Buffered st mem)
