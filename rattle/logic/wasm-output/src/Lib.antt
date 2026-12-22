@@ -19,6 +19,8 @@ pub mod Stack
 pub mod Allocate
 pub mod Wrapper
 pub mod Decompress
+pub mod Dispatch
+pub mod Take
 pub mod Sequence
 pub mod Slot
 pub mod Fill

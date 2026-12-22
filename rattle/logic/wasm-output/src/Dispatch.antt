@@ -1,0 +1,630 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleLanguage.Options use repeat
+from RattleLanguage.Syntax use
+    Body, FunctionId, address_of, assign, binary, bit_and, bool, call, cond, constant, construct,
+    copy, deref, eq, exit, extract, function, generic, i32 as int32, int, ne, not as negate,
+    operand, return, skip, unary, usize, ◌⨾◌
+from RattleWasm.Binary use byte, negative, positive
+from RattleWasm.Numeric use add32, and32, eq32, eqz32, ge32, ne32, shr32
+from RattleWasm.Typing use
+    Context, Expression, Labels, Signature, binary-op, block as nested, br, call as invoke, const,
+    end, get, global-get, global-set, i32, if-else, if-then, leave, next as then, set, trap,
+    unary-op
+from RattleWasmOutput.Decompress use
+    LoopRest, block-head, block-test, inside, second, slots, suffix, variables
+from RattleWasmOutput.Operators use equal-word, invert, masked-word, unequal-signed
+from RattleWasmOutput.Rules use
+    Emitting, Sites, assigns, boolean, calls, computes, conds, constructs, copied, deeper, done,
+    exits, found, no-gets, no-sets, none-pushed, one-get, one-pushed, picks, place-one, reborrow,
+    scalars, sets, signed, through, unary-op, unwinds, worded
+from native.List use get_elem?
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub pair : ℕ → ℕ → ℕ → Body → Body
+pair src dst ty rest =
+    assign 107 (extract (copy src) 0 1)
+    ⨾ assign 105 (extract (copy src) 0 0)
+    ⨾ assign dst (construct (generic ty) 0 [ copy 105, copy 107 ])
+    ⨾ rest
+
+abbrev invalid : Body
+invalid = return (constant (int int32) 4294967294) ⨾ skip
+
+abbrev pub stored : FunctionId → Body
+stored id =
+    assign 48 (address_of (deref (copy 6) (generic 3)))
+    ⨾ assign 47 (address_of (deref (copy 7) (generic 4)))
+    ⨾ call 41 (function id []) [ copy 47, copy 48 ]
+    ⨾ skip
+
+abbrev pub dynamic : FunctionId → Body
+dynamic id =
+    assign 52 (address_of (deref (copy 6) (generic 3)))
+    ⨾ pair 10 57 6 (
+        pair 8 54 2 (
+          pair 9 56 6 (
+            call 51 (function id []) [ copy 52, copy 54, copy 56, copy 57 ]
+            ⨾ assign 50 (unary negate bool (copy 51))
+            ⨾ cond (copy 50) invalid skip
+            ⨾ assign 11 (operand (constant bool 0))
+            ⨾ skip)))
+
+abbrev pub fixed : FunctionId → Body
+fixed id = pair 10 65 6 (
+    pair 8 62 2 (
+      pair 9 64 6 (
+        call 60 (function id []) [ copy 62, copy 64, copy 65 ]
+        ⨾ assign 59 (unary negate bool (copy 60))
+        ⨾ cond (copy 59) invalid skip
+        ⨾ assign 11 (operand (constant bool 1))
+        ⨾ skip)))
+
+abbrev pub compressed : FunctionId → Body
+compressed id =
+    assign 68 (address_of (deref (copy 6) (generic 3)))
+    ⨾ pair 9 69 9 (
+        pair 10 70 9 (
+          assign 67 (address_of (deref (copy 7) (generic 4)))
+          ⨾ call 41 (function id []) [ copy 67, copy 68, copy 69, copy 70 ]
+          ⨾ skip))
+
+abbrev pub dispatch : FunctionId → FunctionId → FunctionId → FunctionId → Body
+dispatch a b c d =
+    assign 45 (binary eq usize (copy 40) (constant usize 0))
+    ⨾ cond (copy 45) (stored a) (
+        assign 49 (binary eq usize (copy 40) (constant usize 2))
+        ⨾ cond (copy 49) (dynamic b)
+            (assign 58 (unary negate bool (copy 11)) ⨾ cond (copy 58) (fixed c) skip ⨾ skip)
+        ⨾ compressed d)
+    ⨾ assign 71 (binary ne (int int32) (copy 41) (constant (int int32) 0))
+    ⨾ cond (copy 71) (assign 72 (operand (copy 41)) ⨾ return (copy 72) ⨾ skip) skip
+    ⨾ assign 74 (binary bit_and usize (copy 39) (constant usize 1))
+    ⨾ assign 73 (binary eq usize (copy 74) (constant usize 1))
+    ⨾ cond (copy 73) (exit 1 ⨾ skip) skip
+    ⨾ skip
+
+abbrev pub signature : ℕ → Signature
+signature n = record { parameters = repeat n i32; results = [ i32 ] }
+
+abbrev context : List Signature → Context
+context fs = record inside { functions = fs }
+
+abbrev raw : ℕ → List ℕ
+raw s = [ 32, 8, 33, 63, 32, 9, 33, 62, 32, 62, 32, 63, 16, s, 33, 56, 5 ]
+
+raw-typed : {fs : List Signature} {ls : Labels} {tail : List ℕ} {s : ℕ}
+    → s < 128
+    → get_elem? fs s ≡ some (signature 2)
+    → Expression (context fs) ([] ∷ ls) 5 (raw s ++ tail) [] [] tail
+raw-typed small-s type-s = then (get (byte omega) refl) (
+    then (set (byte omega) refl) (
+      then (get (byte omega) refl) (
+        then (set (byte omega) refl) (
+          then (get (byte omega) refl) (
+            then (get (byte omega) refl) (
+              then (invoke {f = signature 2} {s = []} (byte small-s) type-s)
+                (then (set (byte omega) refl) end)))))))
+
+abbrev build : ℕ → List ℕ
+build d = [ 32, 8, 33, 67, 32, 15, 33, 139, 1, 32, 14, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 77,
+    33, 76, 32, 11, 33, 139, 1, 32, 10, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 71, 33, 70, 32, 13,
+    33, 139, 1, 32, 12, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 75, 33, 74, 32, 67, 32, 70, 32, 71,
+    32, 74, 32, 75, 32, 76, 32, 77, 16, d, 33, 66, 32, 66, 69, 33, 65, 32, 65, 4, 64, 65, 126, 35,
+    0, 65, 32, 106, 36, 0, 15, 5, 11, 65, 0, 33, 16, 5 ]
+
+build-typed : {fs : List Signature} {ls : Labels} {tail : List ℕ} {d : ℕ}
+    → d < 128
+    → get_elem? fs d ≡ some (signature 7)
+    → Expression (context fs) ([] ∷ ls) 5 (build d ++ tail) [] [] tail
+build-typed small-d type-d = then (get (byte omega) refl) (
+    then (set (byte omega) refl) (
+      then (get (byte omega) refl) (
+        then (set (second omega omega) refl) (
+          then (get (byte omega) refl) (
+            then (set (second omega omega) refl) (
+              then (get (second omega omega) refl) (
+                then (get (second omega omega) refl) (
+                  then (set (byte omega) refl) (
+                    then (set (byte omega) refl) (
+                      then (get (byte omega) refl) (
+                        then (set (second omega omega) refl) (
+                          then (get (byte omega) refl) (
+                            then (set (second omega omega) refl) (
+                              then (get (second omega omega) refl) (
+                                then (get (second omega omega) refl) (
+                                  then (set (byte omega) refl) (
+                                    then (set (byte omega) refl) (
+                                      then (get (byte omega) refl) (
+                                        then (set (second omega omega) refl) (
+                                          then (get (byte omega) refl) (
+                                            then (set (second omega omega) refl) (
+                                              then (get (second omega omega) refl) (
+                                                then (get (second omega omega) refl) (
+                                                  then (set (byte omega) refl) (
+                                                    then (set (byte omega) refl) (
+                                                      then (get (byte omega) refl) (
+                                                        then (get (byte omega) refl) (
+                                                          then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then
+                                                            (invoke {f = signature 7} {s = []}
+                                                            (byte small-d) type-d)
+                                                            (then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (unary-op eqz32) (
+                                                            then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            if-else {ty = none}
+                                                            (then
+                                                            (const (
+                                                            negative omega omega omega
+                                                            λ last. absurd omega))
+                                                            (then (global-get (byte omega) refl) (
+                                                            then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (binary-op add32) (
+                                                            then (global-set (byte omega) refl refl)
+                                                            (then (leave {before = []}) end))))))
+                                                            end
+                                                            (then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (set (byte omega) refl) end)))))))
+                                                            ))))))))))))))))))))))))))))))))))
+
+abbrev cache : ℕ → List ℕ
+cache f = [ 32, 15, 33, 139, 1, 32, 14, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 90, 33, 89, 32, 11,
+    33, 139, 1, 32, 10, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 84, 33, 83, 32, 13, 33, 139, 1, 32,
+    12, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 88, 33, 87, 32, 83, 32, 84, 32, 87, 32, 88, 32, 89,
+    32, 90, 16, f, 33, 80, 32, 80, 69, 33, 79, 32, 79, 4, 64, 65, 126, 35, 0, 65, 32, 106, 36, 0,
+    15, 5, 11, 65, 1, 33, 16, 5 ]
+
+cache-typed : {fs : List Signature} {ls : Labels} {tail : List ℕ} {f : ℕ}
+    → f < 128
+    → get_elem? fs f ≡ some (signature 6)
+    → Expression (context fs) ([] ∷ ls) 5 (cache f ++ tail) [] [] tail
+cache-typed small-f type-f = then (get (byte omega) refl) (
+    then (set (second omega omega) refl) (
+      then (get (byte omega) refl) (
+        then (set (second omega omega) refl) (
+          then (get (second omega omega) refl) (
+            then (get (second omega omega) refl) (
+              then (set (byte omega) refl) (
+                then (set (byte omega) refl) (
+                  then (get (byte omega) refl) (
+                    then (set (second omega omega) refl) (
+                      then (get (byte omega) refl) (
+                        then (set (second omega omega) refl) (
+                          then (get (second omega omega) refl) (
+                            then (get (second omega omega) refl) (
+                              then (set (byte omega) refl) (
+                                then (set (byte omega) refl) (
+                                  then (get (byte omega) refl) (
+                                    then (set (second omega omega) refl) (
+                                      then (get (byte omega) refl) (
+                                        then (set (second omega omega) refl) (
+                                          then (get (second omega omega) refl) (
+                                            then (get (second omega omega) refl) (
+                                              then (set (byte omega) refl) (
+                                                then (set (byte omega) refl) (
+                                                  then (get (byte omega) refl) (
+                                                    then (get (byte omega) refl) (
+                                                      then (get (byte omega) refl) (
+                                                        then (get (byte omega) refl) (
+                                                          then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then
+                                                            (invoke {f = signature 6} {s = []}
+                                                            (byte small-f) type-f)
+                                                            (then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (unary-op eqz32) (
+                                                            then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            if-else {ty = none}
+                                                            (then
+                                                            (const (
+                                                            negative omega omega omega
+                                                            λ last. absurd omega))
+                                                            (then (global-get (byte omega) refl) (
+                                                            then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (binary-op add32) (
+                                                            then (global-set (byte omega) refl refl)
+                                                            (then (leave {before = []}) end))))))
+                                                            end
+                                                            (then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (set (byte omega) refl)
+                                                            end))))))))))))))))))))))))))))))))))))))
+
+abbrev reuse : ℕ → List ℕ
+reuse f = [ 32, 16, 69, 33, 78, 32, 78, 4, 64 ] ++ (cache f ++ [ 11, 11 ])
+
+reuse-typed : {fs : List Signature} {ls : Labels} {tail : List ℕ} {f : ℕ}
+    → f < 128
+    → get_elem? fs f ≡ some (signature 6)
+    → Expression (context fs) ([] ∷ ls) 11 (reuse f ++ tail) [] [] tail
+reuse-typed small-f type-f = then (get (byte omega) refl) (
+    then (unary-op eqz32) (
+      then (set (byte omega) refl)
+        (then (get (byte omega) refl) (if-else {ty = none} (cache-typed small-f type-f) end end))))
+
+abbrev coded : ℕ → ℕ → ℕ → List ℕ
+coded d f c =
+    [ 32, 55, 65, 2, 70, 33, 64, 32, 64, 4, 64 ]
+    ++ (build d
+        ++ (reuse f ++ [ 32, 8, 33, 93, 32, 13, 33, 139, 1, 32, 12, 33, 137, 1, 32, 137, 1, 32, 139,
+            1, 33, 95, 33, 94, 32, 15, 33, 139, 1, 32, 14, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33,
+            97, 33, 96, 32, 9, 33, 92, 32, 92, 32, 93, 32, 94, 32, 95, 32, 96, 32, 97, 16, c, 33,
+            56, 11 ]))
+
+coded-typed : {fs : List Signature} {ls : Labels} {tail : List ℕ} {d f c : ℕ}
+    → d < 128
+    → get_elem? fs d ≡ some (signature 7)
+    → f < 128
+    → get_elem? fs f ≡ some (signature 6)
+    → c < 128
+    → get_elem? fs c ≡ some (signature 6)
+    → Expression (context fs) ([] ∷ ls) 11 (coded d f c ++ tail) [] [] tail
+coded-typed small-d type-d small-f type-f small-c type-c = then (get (byte omega) refl) (
+    then (const (positive omega omega λ last. absurd omega)) (
+      then (binary-op eq32) (
+        then (set (byte omega) refl) (
+          then (get (byte omega) refl) (
+            if-else {ty = none} (build-typed small-d type-d) (reuse-typed small-f type-f) (
+              then (get (byte omega) refl) (
+                then (set (byte omega) refl) (
+                  then (get (byte omega) refl) (
+                    then (set (second omega omega) refl) (
+                      then (get (byte omega) refl) (
+                        then (set (second omega omega) refl) (
+                          then (get (second omega omega) refl) (
+                            then (get (second omega omega) refl) (
+                              then (set (byte omega) refl) (
+                                then (set (byte omega) refl) (
+                                  then (get (byte omega) refl) (
+                                    then (set (second omega omega) refl) (
+                                      then (get (byte omega) refl) (
+                                        then (set (second omega omega) refl) (
+                                          then (get (second omega omega) refl) (
+                                            then (get (second omega omega) refl) (
+                                              then (set (byte omega) refl) (
+                                                then (set (byte omega) refl) (
+                                                  then (get (byte omega) refl) (
+                                                    then (set (byte omega) refl) (
+                                                      then (get (byte omega) refl) (
+                                                        then (get (byte omega) refl) (
+                                                          then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then
+                                                            (invoke {f = signature 6} {s = []}
+                                                            (byte small-c) type-c)
+                                                            (then (set (byte omega) refl)
+                                                            end)))))))))))))))))))))))))))))))))
+
+abbrev pub instructions : ℕ → ℕ → ℕ → ℕ → List ℕ
+instructions s d f c =
+    [ 32, 55, 65, 0, 70, 33, 60, 32, 60, 4, 64 ]
+    ++ (raw s
+        ++ (coded d f c ++ [ 32, 56, 65, 0, 71, 33, 98, 32, 98, 4, 64, 32, 56, 33, 99, 32, 99, 35,
+            0, 65, 32, 106, 36, 0, 15, 5, 11, 32, 54, 65, 1, 113, 33, 101, 32, 101, 65, 1, 70, 33,
+            100, 32, 100, 4, 64, 12, 2, 5, 11, 12, 0, 11, 11 ]))
+
+iteration : {fs : List Signature} {tail : List ℕ} {i s d f c : ℕ}
+    → i < 128
+    → get_elem? fs i ≡ some (signature 2)
+    → s < 128
+    → get_elem? fs s ≡ some (signature 2)
+    → d < 128
+    → get_elem? fs d ≡ some (signature 7)
+    → f < 128
+    → get_elem? fs f ≡ some (signature 6)
+    → c < 128
+    → get_elem? fs c ≡ some (signature 6)
+    → Expression
+        (context fs)
+        [ [], [] ]
+        11
+        (block-head i ++ (instructions s d f c ++ tail))
+        [] []
+        (11 ∷ tail)
+iteration small type-i small-s type-s small-d type-d small-f type-f small-c type-c =
+    then (get (byte omega) refl) (
+      then (set (byte omega) refl) (
+        then (get (byte omega) refl) (
+          then (const (positive omega omega λ last. absurd omega)) (
+            then (invoke {f = signature 2} {s = []} (byte small) type-i) (
+              then (set (byte omega) refl) (
+                then (const (positive omega omega λ last. absurd omega)) (
+                  then (const (positive omega omega λ last. absurd omega)) (
+                    then (binary-op ge32) (
+                      if-then (then trap end) (
+                        then (get (byte omega) refl) (
+                          then (const (positive omega omega λ last. absurd omega)) (
+                            then (binary-op shr32) (
+                              then (set (byte omega) refl) (
+                                nested {ty = none} block-test (
+                                  then (get (byte omega) refl) (
+                                    then (const (positive omega omega λ last. absurd omega)) (
+                                      then (binary-op eq32) (
+                                        then (set (byte omega) refl) (
+                                          then (get (byte omega) refl) (
+                                            if-else {ty = none} (raw-typed small-s type-s)
+                                              (coded-typed small-d type-d small-f type-f small-c
+                                                type-c)
+                                              (then (get (byte omega) refl) (
+                                                then
+                                                  (const
+                                                    (positive omega omega λ last. absurd omega))
+                                                  (then (binary-op ne32) (
+                                                    then (set (byte omega) refl) (
+                                                      then (get (byte omega) refl) (
+                                                        if-else {ty = none}
+                                                          (then (get (byte omega) refl) (
+                                                            then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then (global-get (byte omega) refl) (
+                                                            then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (binary-op add32) (
+                                                            then (global-set (byte omega) refl refl)
+                                                            (then (leave {before = []}) end))))))))
+                                                          end
+                                                          (then (get (byte omega) refl) (
+                                                            then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (binary-op and32) (
+                                                            then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            then
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (then (binary-op eq32) (
+                                                            then (set (byte omega) refl) (
+                                                            then (get (byte omega) refl) (
+                                                            if-else {ty = none}
+                                                            (br {ty = []} (byte omega) refl end) end
+                                                            (br {ty = []} (byte omega) refl
+                                                            end)))))))))))))))))))))))))))))))))))))
+
+pub dispatched :
+    {sites : Sites} {reads writes stacks : Type 0} {fs : List Signature} {i s d f c : ℕ}
+    {a b k j : FunctionId} {finish : Body} {tail : List ℕ}
+    → i < 128
+    → get_elem? fs i ≡ some (signature 2)
+    → s < 128
+    → get_elem? fs s ≡ some (signature 2)
+    → d < 128
+    → get_elem? fs d ≡ some (signature 7)
+    → f < 128
+    → get_elem? fs f ≡ some (signature 6)
+    → c < 128
+    → get_elem? fs c ≡ some (signature 6)
+    → sites.0 (function a []) s [ 1, 1 ] 1
+    → sites.0 (function b []) d [ 1, 2, 2, 2 ] 1
+    → sites.0 (function k []) f [ 2, 2, 2 ] 1
+    → sites.0 (function j []) c [ 1, 1, 2, 2 ] 1
+    → Emitting 1 sites reads writes stacks (slots variables) 147 32 [] finish tail suffix
+    → LoopRest sites reads writes stacks i (dispatch a b k j) finish (instructions s d f c ++ tail)
+dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d small-f type-f small-c
+      type-c site-s site-d site-f site-c finish =
+    (context fs, [], tail,
+      iteration small type-i small-s type-s small-d type-d small-f type-f small-c type-c,
+      computes equal-word (copied refl (one-get (byte omega) no-gets))
+        (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+        (conds {c = context fs} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
+          (raw-typed small-s type-s) (coded-typed small-d type-d small-f type-f small-c type-c)
+          (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
+            sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
+              calls
+                (one-pushed (copied refl (one-get (byte omega) no-gets))
+                  (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
+                (byte small-s) (place-one no-sets (byte omega)) refl omega site-s done)))
+          (computes equal-word (copied refl (one-get (byte omega) no-gets))
+            (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+            (conds {c = context fs} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
+              (build-typed small-d type-d) (reuse-typed small-f type-f)
+              (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
+                (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                  sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    constructs {width = 2} (scalars omega)
+                      (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                        one-pushed (copied refl (one-get (second omega omega) no-gets))
+                          none-pushed))
+                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                      (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          constructs {width = 2} (scalars omega)
+                            (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                              one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                none-pushed))
+                            (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                            (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                              sets (picks omega omega (byte omega)) (second omega omega) refl omega
+                                (constructs {width = 2} (scalars omega)
+                                  (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                                    one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                      none-pushed))
+                                  (place-one (place-one no-sets (byte omega)) (byte omega)) refl
+                                  omega
+                                  (calls
+                                    (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                      one-pushed
+                                        (copied refl
+                                          (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                        (one-pushed
+                                          (copied refl
+                                            (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                          (one-pushed
+                                            (copied refl
+                                              (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                            none-pushed))))
+                                    (byte small-d) (place-one no-sets (byte omega)) refl omega
+                                    site-d
+                                    (sets
+                                      (unary-op invert (copied refl (one-get (byte omega) no-gets)))
+                                      (byte omega) refl omega
+                                      (conds {c = context fs} {ls' = [ [], [] ]}
+                                        (copied refl (one-get (byte omega) no-gets))
+                                        (then
+                                          (const (negative omega omega omega λ last. absurd omega))
+                                          (then (global-get (byte omega) refl) (
+                                            then (const (positive omega omega λ last. absurd omega))
+                                              (then (binary-op add32) (
+                                                then (global-set (byte omega) refl refl)
+                                                  (then (leave {before = []}) end))))))
+                                        end
+                                        (unwinds (λ e. omega) omega
+                                          (signed (negative omega omega omega λ last. absurd omega))
+                                          (byte omega) (positive omega omega λ last. absurd omega)
+                                          (byte omega))
+                                        done
+                                        (assigns
+                                          (boolean (positive omega omega λ last. absurd omega)
+                                            omega)
+                                          (byte omega) refl omega done))))))))))))))
+              (sets (unary-op invert (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
+                omega
+                (conds {c = context fs} {ls' = [ [], [] ]}
+                  (copied refl (one-get (byte omega) no-gets)) (cache-typed small-f type-f) end
+                  (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                      constructs {width = 2} (scalars omega)
+                        (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                          one-pushed (copied refl (one-get (second omega omega) no-gets))
+                            none-pushed))
+                        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                        (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                            constructs {width = 2} (scalars omega)
+                              (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                                one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                  none-pushed))
+                              (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                              (sets (picks omega omega (byte omega)) (second omega omega) refl omega
+                                (sets (picks omega omega (byte omega)) (second omega omega) refl
+                                  omega
+                                  (constructs {width = 2} (scalars omega)
+                                    (one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                      (one-pushed
+                                        (copied refl (one-get (second omega omega) no-gets))
+                                        none-pushed))
+                                    (place-one (place-one no-sets (byte omega)) (byte omega)) refl
+                                    omega
+                                    (calls
+                                      (one-pushed
+                                        (copied refl
+                                          (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                        (one-pushed
+                                          (copied refl
+                                            (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                          (one-pushed
+                                            (copied refl
+                                              (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                            none-pushed)))
+                                      (byte small-f) (place-one no-sets (byte omega)) refl omega
+                                      site-f
+                                      (sets
+                                        (unary-op invert
+                                          (copied refl (one-get (byte omega) no-gets)))
+                                        (byte omega) refl omega
+                                        (conds {c = context fs} {ls' = [ [], [] ]}
+                                          (copied refl (one-get (byte omega) no-gets))
+                                          (then
+                                            (const
+                                              (negative omega omega omega λ last. absurd omega))
+                                            (then (global-get (byte omega) refl) (
+                                              then
+                                                (const (positive omega omega λ last. absurd omega))
+                                                (then (binary-op add32) (
+                                                  then (global-set (byte omega) refl refl)
+                                                    (then (leave {before = []}) end))))))
+                                          end
+                                          (unwinds (λ e. omega) omega
+                                            (signed
+                                              (negative omega omega omega λ last. absurd omega))
+                                            (byte omega) (positive omega omega λ last. absurd omega)
+                                            (byte omega))
+                                          done
+                                          (assigns
+                                            (boolean (positive omega omega λ last. absurd omega)
+                                              omega)
+                                            (byte omega) refl omega done)))))))))))))
+                  done done))
+              (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
+                (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                  sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    constructs {width = 2} (scalars omega)
+                      (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                        one-pushed (copied refl (one-get (second omega omega) no-gets))
+                          none-pushed))
+                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                      (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          constructs {width = 2} (scalars omega)
+                            (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                              one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                none-pushed))
+                            (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                            (sets (reborrow (copied refl (one-get (byte omega) no-gets)))
+                              (byte omega) refl omega
+                              (calls
+                                (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                  one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                    one-pushed
+                                      (copied refl
+                                        (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                      (one-pushed
+                                        (copied refl
+                                          (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                        none-pushed))))
+                                (byte small-c) (place-one no-sets (byte omega)) refl omega site-c
+                                done)))))))))))
+          (computes unequal-signed (copied refl (one-get (byte omega) no-gets))
+            (signed (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+            (conds {c = context fs} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
+              (then (get (byte omega) refl) (
+                then (set (byte omega) refl) (
+                  then (get (byte omega) refl) (
+                    then (global-get (byte omega) refl) (
+                      then (const (positive omega omega λ last. absurd omega)) (
+                        then (binary-op add32) (
+                          then (global-set (byte omega) refl refl)
+                            (then (leave {before = []}) end))))))))
+              end
+              (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
+                unwinds (λ e. omega) omega (copied refl (one-get (byte omega) no-gets)) (byte omega)
+                  (positive omega omega λ last. absurd omega) (byte omega)))
+              done
+              (computes masked-word (copied refl (one-get (byte omega) no-gets))
+                (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+                (computes equal-word (copied refl (one-get (byte omega) no-gets))
+                  (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+                  (conds {c = context fs} {ls' = [ [], [] ]}
+                    (copied refl (one-get (byte omega) no-gets))
+                    (br {ty = []} (byte omega) refl end) end
+                    (exits (byte omega) (through (deeper found))) done done)))))),
+      finish)

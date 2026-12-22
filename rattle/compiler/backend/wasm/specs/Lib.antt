@@ -3,13 +3,13 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod specs ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, same_or_not
 from Rattle.mir.specs.Items use function_of
 from Rattle.mir.specs.Meaning use operand_of, place_of, project, ty_of
 from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
 from Rattle.mir.specs.Walks use all_in_body
-from Rattle.mir.types use rvalue-Projection as Projection
+from Rattle.mir.types use rvalue-Projection as Projection, ty-IntTy as Integer, ty-Ty as MirTy
 from Rattle.wasm.specs use model-of, scalar as wasm-scalar, signature as wasm-signature
 from Rattle.wasm.types use Body, Call, I32, I64, Instruction, Module, Op, Signature, ValueType
 from Rattle.wasm_output.types use Argument, Buffers, Coverage, FieldPart, Instance
@@ -22,10 +22,10 @@ from RattleLanguage.Options use bind, repeat, traverse, ◌>>=◌
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use
     Arms, Body as Mir, FunctionRef, GenericArg, IntTy, Operand, Place as Path, Repr, Rvalue,
-    Statement, Term, Ty, TypeDefinition, abort, add, assign, binary as operation, bool, call,
-    const_term, constant, copy, default_repr, deref, div, field_of, function, generic, impl_term,
-    int, intrinsic, known, map_pages, mul, named_term, non_null, size_of, skip, strict, type_term,
-    u32, u64, u8, unreachable, user_abort, usize, ◌⨾◌
+    Statement, Term, Ty, TypeDefinition, abort, add, assign, binary as binary-expr, bool, call,
+    const_term, constant, copy, default_repr, deref, div, field_of, function, generic, gt,
+    impl_term, int, intrinsic, known, lt, map_pages, mul, named_term, non_null, size_of, skip,
+    strict, type_term, u32, u64, u8, unreachable, user_abort, usize, ◌⨾◌
 from RattleLanguage.Target use wasm_js
 from RattleLanguage.Types use
     Concrete, Declarations, Environment, GenericArgs, a_const, add_terms, array_of, compare_numbers,
@@ -37,19 +37,23 @@ from RattleWasm.Execution use zeros
 from RattleWasm.Machine use Callee as Definition, Store, pages
 from RattleWasm.Module use Limits, Module as Model
 from RattleWasm.Typing use i32, i64
-from RattleWasmOutput.Allocate use Ready
-from RattleWasmOutput.Branch use BinaryLeaf, SliceCopy
+from RattleWasmOutput.Allocate use
+    Element, Ready, codec-site, entry as zeros-entry, signature as zeros-signature,
+    widths as zeros-widths, work, zeros-emits
+from RattleWasmOutput.Branch use
+    BinaryLeaf, SliceCopy, binary-leaf, operation, operation-code, operation-type
 from RattleWasmOutput.CompressBound use Refines
 from RattleWasmOutput.Decompress use
-    Subrange, body as decoding, emits, header, header-code, payload, payload-code, prefix,
-    read-header, sliced, slots, suffix, validate-header, validated-header, validation-code,
-    variables
+    Subrange, block-loop, body as decoding, emits, header, header-code, initialized, loop-code,
+    payload, payload-code, prefix, read-header, setup, setup-code, sliced, slots, started, suffix,
+    validate-header, validated-header, validation-code, variables
+from RattleWasmOutput.Dispatch use dispatch, dispatched, instructions, signature as arity-signature
 from RattleWasmOutput.Fill use Order
 use RattleWasmOutput.Layouts as L
-from RattleWasmOutput.Linking use Row
+from RattleWasmOutput.Linking use Row, leaf-row
 from RattleWasmOutput.Operators use
-    Aimed, Locates, Storage, View, Width, WriteAs, address-view, layout-storage, member, numeric,
-    root-place
+    Aimed, Locates, Storage, View, Width, WriteAs, address-view, layout-storage, less-word, member,
+    more-word, numeric, root-place
 from RattleWasmOutput.Records use agree, supported
 from RattleWasmOutput.Rules use
     Address, Among, Builds, CallSite, Case, Cases, Computes, Covers, Emits, Emitting, Encodes,
@@ -59,6 +63,9 @@ from RattleWasmOutput.Runs use Platform
 from RattleWasmOutput.Sequence use
     Codec, Idle, Request, Runs, Trace, Verified, decode, encode, encode-level, sequence
 from RattleWasmOutput.Stack use Buffered
+from RattleWasmOutput.Take use
+    ReaderTypes, entry as take-entry, signature as take-signature, take-emits,
+    widths as take-widths, work as take-body
 from RattleWasmOutput.Wrapper use
     Helper, Port, Rows, binary, compress, compress-level, decompress, forward-code, forward-row,
     forwarding, heap, signature, transfer, widths
@@ -553,11 +560,11 @@ Derived m table i item =
 abbrev pub rounding : ℕ → Mir → Mir
 rounding id rest =
     assign 6 (size_of (generic 0))
-    ⨾ assign 3 (operation (mul strict) usize (copy 0) (copy 6))
-    ⨾ assign 9 (operation (add strict) usize (copy 3) (constant usize 65535))
-    ⨾ assign 8 (operation (div strict) usize (copy 9) (constant usize 65536))
+    ⨾ assign 3 (binary-expr (mul strict) usize (copy 0) (copy 6))
+    ⨾ assign 9 (binary-expr (add strict) usize (copy 3) (constant usize 65535))
+    ⨾ assign 8 (binary-expr (div strict) usize (copy 9) (constant usize 65536))
     ⨾ call 7 (function id []) [ copy 8, constant usize 1 ]
-    ⨾ assign 4 (operation (mul strict) usize (copy 7) (constant usize 65536))
+    ⨾ assign 4 (binary-expr (mul strict) usize (copy 7) (constant usize 65536))
     ⨾ assign 5 (intrinsic map_pages [ copy 4 ])
     ⨾ rest
 
@@ -655,19 +662,100 @@ Forward m ids =
     × ((function_of item.source.now).body ≡ forwarding ids.encoder_level)
     × Definition m ids.encode (signature false) (forward-code ids.level)
 
+abbrev pub Zeros : Model → List Instance → ℕ → Instance → ℕ → Type 0
+Zeros m table index item size =
+    (i : ℕ) × (maximum : Instance) × (i < 128)
+    × (get_elem? table i ≡ some maximum)
+    × (maximum.arguments.now ≡ [])
+    × (maximum.sizes.now ≡ [ 1, 1 ])
+    × (maximum.width ≡ 1)
+    × ((function_of maximum.source.now).body ≡ operation gt usize true)
+    × Definition m i (operation-type i32) (operation-code 75 i32 true)
+    × ((function_of item.source.now).body ≡ work maximum.id)
+    × Definition m index zeros-signature (zeros-entry size i)
+
+abbrev Allocations : Model → List Instance → Instance → Type 0
+Allocations m table caller =
+    (i j : ℕ) × (a b : Instance) × (i < 128)
+    × (j < 128)
+    × (get_elem? table i ≡ some a)
+    × (get_elem? table j ≡ some b)
+    × (a.id ≡ b.id)
+    × (a.sizes.now ≡ [ 1 ])
+    × (a.width ≡ 2)
+    × (b.sizes.now ≡ [ 1 ])
+    × (b.width ≡ 2)
+    × resolves (environment caller) [ known 0, known 11 ] a.arguments.now
+    × resolves (environment caller) [ known 5, known 12 ] b.arguments.now
+    × (get_elem? (environment a) 0 ≡ some (type_term (int u8)))
+    × (get_elem? (environment b) 0 ≡ some (type_term (int u32)))
+    × Zeros m table i a 1
+    × Zeros m table j b 4
+
+abbrev pub Reader : Model → Buffers → ℕ → Instance → Type 0
+Reader m ids index item =
+    (j : ℕ) × (minimum len : Instance) × (j < 128)
+    × (get_elem? ids.table.now j ≡ some minimum)
+    × (minimum.arguments.now ≡ [])
+    × (minimum.sizes.now ≡ [ 1, 1 ])
+    × (minimum.width ≡ 1)
+    × ((function_of minimum.source.now).body ≡ operation lt usize true)
+    × Definition m j (operation-type i32) (operation-code 73 i32 true)
+    × (ids.narrow < 128)
+    × (get_elem? ids.table.now ids.narrow ≡ some len)
+    × (len.sizes.now ≡ [ 2 ])
+    × (len.width ≡ 1)
+    × resolves (environment item) [ known 1 ] len.arguments.now
+    × ((function_of item.source.now).body ≡ take-body len.id minimum.id)
+    × Definition m index take-signature (take-entry ids.narrow j)
+
+abbrev pub Handler : List Instance → ℕ → Instance → List ℕ → Type 0
+Handler table i item sizes =
+    (i < 128)
+    × (get_elem? table i ≡ some item)
+    × (item.arguments.now ≡ [])
+    × (item.sizes.now ≡ sizes)
+    × (item.width ≡ 1)
+
+abbrev pub Dispatch : List Instance → Mir → List ℕ → Type 0
+Dispatch table body code =
+    (s d f c : ℕ) × (raw build cache compressed : Instance) × (tail : List ℕ) × Handler table s raw
+      [ 1, 1 ]
+    × Handler table d build [ 1, 2, 2, 2 ]
+    × Handler table f cache [ 2, 2, 2 ]
+    × Handler table c compressed [ 1, 1, 2, 2 ]
+    × (body ≡ dispatch raw.id build.id cache.id compressed.id)
+    × (code ≡ instructions s d f c ++ tail)
+
+abbrev pub BlockStart : Model → Buffers → Mir → List ℕ → Type 0
+BlockStart m ids body code =
+    (i : ℕ) × (reader : Instance) × (rest finish : Mir) × (tail : List ℕ) × (i < 128)
+    × (get_elem? ids.table.now i ≡ some reader)
+    × (reader.arguments.now ≡ [])
+    × (reader.sizes.now ≡ [ 1, 1 ])
+    × (reader.width ≡ 1)
+    × (body ≡ block-loop reader.id rest finish)
+    × (code ≡ loop-code i ++ tail)
+    × Reader m ids i reader
+    × Dispatch ids.table.now rest tail
+
 abbrev pub Decoder : Model → Buffers → Type 0
 Decoder m ids =
     (item len : Instance) × (rest : Mir) × (inner : List ℕ) × (get_elem? ids.table.now ids.decode
       ≡ some item)
     × (get_elem? ids.table.now ids.narrow ≡ some len)
-    × (j : ℕ) × (slice : Instance) × ((function_of item.source.now).body
-        ≡ decoding len.id (header (validate-header (payload len.id slice.id rest))))
+    × (j : ℕ) × (slice : Instance) × (alloc : Allocations m ids.table.now item) × ((function_of
+          item.source.now).body
+        ≡ decoding len.id
+            (header (validate-header (payload len.id slice.id (setup alloc.2.id rest)))))
     × (ids.narrow < 128)
     × Definition m ids.decode (signature false) (record {
       locals = repeat 142 i32 ++ [ i64 ];
       code =
           prefix ids.narrow
-          ++ (header-code ++ (validation-code ++ (payload-code ids.narrow j ++ inner)));
+          ++ (header-code
+              ++ (validation-code
+                  ++ (payload-code ids.narrow j ++ (setup-code alloc.0 alloc.1 ++ inner))));
     })
     × ((middle : List ℕ) × (inner ≡ middle ++ suffix))
     × (item.arguments.now ≡ [])
@@ -680,6 +768,7 @@ Decoder m ids =
     × (slice.sizes.now ≡ [ 2, 2 ])
     × (slice.width ≡ 2)
     × Subrange m j (function_of slice.source.now)
+    × BlockStart m ids rest inner
 
 abbrev pub Ports : Model → Buffers → Type 0
 Ports m ids =
@@ -691,6 +780,142 @@ Ports m ids =
     × Root ids.table.now ids.encode ids.encoder false
     × Forward m ids
     × Decoder m ids
+
+pub maximum-row :
+    (m : Model) (table : List Instance) (program : Program) (platform : Platform)
+    (Good : Store → Memory → Type 0) (index : ℕ) (item : Instance) (size : ℕ)
+    (checked : Zeros m table index item size)
+    → program.functions checked.1.id ≡ some (function_of checked.1.source.now)
+    → Row program platform
+        (Linked table)
+        Good
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        m
+        (represented checked.1)
+        checked.0
+        [ 1, 1 ]
+        1
+maximum-row m table program platform Good index item size checked found =
+    leaf-row {program = program} {platform = platform} {linked = Linked table} {Good = Good} {m = m}
+      {callee = represented checked.1} {i = checked.0} {width = 1} {sizes = [ 1, 1 ]}
+      {f = function_of checked.1.source.now} found
+      (binary-leaf {m = m} {i = checked.0} {f = function_of checked.1.source.now}
+        (gt, usize, 75, i32, true, more-word, checked.7, checked.8))
+
+pub zeros-row :
+    (m : Model) (table : List Instance) (program : Program) (initial : Store) (p n q k : ℕ)
+    (l : Limits) (index : ℕ) (item : Instance) (size : ℕ) (checked : Zeros m table index item size)
+    → program.declarations.target ≡ wasm_js
+    → length initial.memory ≡ pages initial.memory * 65536
+    → m.memory ≡ some l
+    → l.maximum ≡ 8192
+    → program.functions item.id ≡ some (function_of item.source.now)
+    → (((get_elem? (environment item) 0 ≡ some (type_term (int u8))) × (size ≡ 1))
+        ⊎ ((get_elem? (environment item) 0 ≡ some (type_term (int u32))) × (size ≡ 4)))
+    → Row program
+        (wasm_js, pages initial.memory)
+        (Linked table)
+        (Buffered initial p n q k)
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        m
+        (represented item)
+        index
+        [ 1 ]
+        2
+zeros-row m table program initial p n q k l index item size checked aimed exact stored max found
+      ty =
+    (function_of item.source.now, zeros-signature, zeros-entry size checked.0, [], zeros-widths,
+      found, checked.10, refl, refl,
+      λ ctx built.
+        let facts = tracked item program.declarations ctx built in
+        let decls : ctx.declarations ≡ program.declarations =
+          grind only
+            (bind_found
+              (instantiate program.declarations (function_of item.source.now).generics
+                (map value item.arguments.now))
+              (λ env. some (record { declarations = program.declarations; environment = env }))
+              built).2 in
+        let target : Aimed ctx = rw decls aimed in
+        let element : Element ctx size = elim ty [
+          | inl (e, w) ↦
+              inl (rw (facts 0 (Argument.«Type» (MirTy.Int Integer.U8)) (λ _ _. refl) e) refl, w)
+          | inr (e, w) ↦
+              inr (rw (facts 0 (Argument.«Type» (MirTy.Int Integer.U32)) (λ _ _. refl) e) refl, w)
+        ] in
+        let helper = checked.1 in
+        let call : CallSite ctx (Linked table) (function helper.id []) checked.0 [ 1, 1 ] 1 =
+          (represented helper, rw checked.4 λ _. refl, (helper, checked.3, refl, sym checked.5,
+            sym checked.6)) in
+        rw checked.9 (
+          zeros-emits {maximum = helper.id} {size = size} {index = checked.0} target element
+            checked.2 call (codec-site {m = m} wasm_js initial p n q k exact stored max)))
+
+pub minimum-row :
+    (m : Model) (ids : Buffers) (program : Program) (platform : Platform)
+    (Good : Store → Memory → Type 0) (index : ℕ) (item : Instance)
+    (checked : Reader m ids index item)
+    → program.functions checked.1.id ≡ some (function_of checked.1.source.now)
+    → Row program platform
+        (Linked ids.table.now)
+        Good
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        m
+        (represented checked.1)
+        checked.0
+        [ 1, 1 ]
+        1
+minimum-row m ids program platform Good index item checked found =
+    leaf-row {program = program} {platform = platform} {linked = Linked ids.table.now} {Good = Good}
+      {m = m} {callee = represented checked.1} {i = checked.0} {width = 1} {sizes = [ 1, 1 ]}
+      {f = function_of checked.1.source.now} found
+      (binary-leaf {m = m} {i = checked.0} {f = function_of checked.1.source.now}
+        (lt, usize, 73, i32, true, less-word, checked.8, checked.9))
+
+pub reader-row :
+    (m : Model) (ids : Buffers) (program : Program) (platform : Platform)
+    (Good : Store → Memory → Type 0) (index : ℕ) (item : Instance)
+    (checked : Reader m ids index item)
+    → program.functions item.id ≡ some (function_of item.source.now)
+    → ((ctx : Context)
+        → context_of program.declarations
+            (function_of item.source.now)
+            (map value item.arguments.now)
+          ≡ some ctx
+        → ReaderTypes ctx)
+    → Row program platform
+        (Linked ids.table.now)
+        Good
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        m
+        (represented item)
+        index
+        [ 1, 1 ]
+        1
+reader-row m ids program platform Good index item checked found types =
+    (function_of item.source.now, take-signature, take-entry ids.narrow checked.0, [], take-widths,
+      found, checked.16, refl, refl,
+      λ ctx built.
+        let minimum = checked.1 in
+        let len = checked.2 in
+        let length-call : CallSite ctx (Linked ids.table.now) (function len.id [ known 1 ])
+            ids.narrow [ 2 ] 1 =
+          (represented len, resolved item len program.declarations ctx [ known 1 ] built checked.14,
+            (len, checked.11, refl, sym checked.12, sym checked.13)) in
+        let min-call : CallSite ctx (Linked ids.table.now) (function minimum.id []) checked.0
+            [ 1, 1 ] 1 =
+          (represented minimum, rw checked.5 λ _. refl, (minimum, checked.4, refl, sym checked.6,
+            sym checked.7)) in
+        rw checked.15 (
+          take-emits {len = len.id} {minimum = minimum.id} {i = ids.narrow} {j = checked.0}
+            (types ctx built) tt tt checked.10 checked.3 length-call min-call))
 
 pub encoder-row :
     (m : Model) (ids : Buffers) (program : Program) (platform : Platform)
@@ -713,23 +938,39 @@ encoder-row m ids program platform Good ports found =
       {root = record { id = ids.encoder; generic_args = [] }} {i = ids.encode}
       (function_of ports.6.0.source.now) found ports.6.2 ports.6.3
 
+mapped : (table : List Instance) (i : ℕ) (item : Instance)
+    → get_elem? table i ≡ some item
+    → get_elem? (map (λ row. arity-signature (total row.sizes.now)) table) i
+      ≡ some (arity-signature (total item.sizes.now))
+mapped [] _ _ e = absurd (grind only e)
+mapped (row ∷ _) zero item e =
+    ap (λ r. some (arity-signature (total r.sizes.now))) (some-injective row item e)
+mapped (_ ∷ rows) (suc i) item e = mapped rows i item e
+
+handler-site : {ctx : Context} {table : List Instance} {i : ℕ} {item : Instance} {sizes : List ℕ}
+    → Handler table i item sizes
+    → CallSite ctx (Linked table) (function item.id []) i sizes 1
+handler-site {item = item} checked = (represented item, rw checked.2 λ _. refl, (item, checked.1,
+    refl, sym checked.3, sym checked.4))
+
 pub decoder-row :
     (m : Model) (ids : Buffers) (program : Program) (platform : Platform)
     (Good : Store → Memory → Type 0) (ports : Ports m ids)
     → program.functions ids.decoder ≡ some (function_of ports.7.0.source.now)
     → ((ctx : Context)
         → context_of program.declarations (function_of ports.7.0.source.now) [] ≡ some ctx
-        → Storage (generic 3) 16 4 ctx
-          × Storage (generic 4) 12 4 ctx
-          × (Aimed ctx → Encodes ctx (deref (copy 6) (generic 3)) (copy 6) false [ 4, 4, 4, 1 ])
-          × (Aimed ctx → Encodes ctx (deref (copy 7) (generic 4)) (copy 7) false [ 4, 4, 4 ])
+        → (Storage (generic 3) 16 4 ctx
+            × Storage (generic 4) 12 4 ctx
+            × (Aimed ctx → Encodes ctx (deref (copy 6) (generic 3)) (copy 6) false [ 4, 4, 4, 1 ])
+            × (Aimed ctx → Encodes ctx (deref (copy 7) (generic 4)) (copy 7) false [ 4, 4, 4 ])
+            × L.Member ctx 3 2 L.part-flag 12)
           × Emitting 1
               (CallSite ctx (Linked ids.table.now), (Maps m platform Good, ctx))
               (Unit {0})
               (Unit {0})
               (Unit {0})
               (slots variables)
-              147 32 [] ports.7.2 ports.7.3 suffix)
+              147 32 [] ports.7.23.3 ports.7.23.13.8 suffix)
     → Row program platform
         (Linked ids.table.now)
         Good
@@ -746,29 +987,67 @@ decoder-row m ids program platform Good ports found inner =
     let item = check.0 in
     let len = check.1 in
     let slice = check.7 in
+    let alloc = check.8 in
+    let lengths = alloc.2 in
+    let symbols = alloc.3 in
     (function_of item.source.now, signature false,
       record {
         locals = repeat 142 i32 ++ [ i64 ];
         code =
             prefix ids.narrow
-            ++ (header-code ++ (validation-code ++ (payload-code ids.narrow check.6 ++ check.3)));
+            ++ (header-code
+                ++ (validation-code
+                    ++ (payload-code ids.narrow check.6
+                        ++ (setup-code alloc.0 alloc.1 ++ check.3))));
       },
-      [], [ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1 ] ++ variables, found, check.10, refl, refl,
+      [], [ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1 ] ++ variables, found, check.11, refl, refl,
       λ ctx built.
         let resume = inner ctx built in
+        let layouts = resume.0 in
         let call : CallSite ctx (Linked ids.table.now) (function len.id [ known 0 ]) ids.narrow
             [ 2 ] 1 =
           (represented len,
-            resolved item len program.declarations ctx [ known 0 ] (rw check.12 built) check.15,
-            (len, check.5, refl, sym check.13, sym check.14)) in
+            resolved item len program.declarations ctx [ known 0 ] (rw check.13 built) check.16,
+            (len, check.5, refl, sym check.14, sym check.15)) in
         let range : CallSite ctx (Linked ids.table.now) (function slice.id []) check.6 [ 2, 2 ] 2 =
-          (represented slice, rw check.18 λ _. refl, (slice, check.17, refl, sym check.19,
-            sym check.20)) in
-        rw check.8 (
-          emits {locals = variables} tt resume.0 resume.1 check.9 call (
+          (represented slice, rw check.19 λ _. refl, (slice, check.18, refl, sym check.20,
+            sym check.21)) in
+        let first : CallSite ctx (Linked ids.table.now) (function lengths.id [ known 0, known 11 ])
+            alloc.0 [ 1 ] 2 =
+          (represented lengths,
+            resolved item lengths program.declarations ctx [ known 0, known 11 ] (rw check.13 built)
+              alloc.13,
+            (lengths, alloc.6, refl, sym alloc.9, sym alloc.10)) in
+        let second : CallSite ctx (Linked ids.table.now) (function lengths.id [ known 5, known 12 ])
+            alloc.1 [ 1 ] 2 =
+          (represented symbols,
+            rw alloc.8 (
+              resolved item symbols program.declarations ctx [ known 5, known 12 ]
+                (rw check.13 built) alloc.14),
+            (symbols, alloc.7, refl, sym alloc.11, sym alloc.12)) in
+        let head = check.23 in
+        let reader = head.1 in
+        let take : CallSite ctx (Linked ids.table.now) (function reader.id []) head.0 [ 1, 1 ] 1 =
+          (represented reader, rw head.7 λ _. refl, (reader, head.6, refl, sym head.8,
+            sym head.9)) in
+        let loop = head.13 in
+        rw (check.9, head.10, head.11, loop.13, loop.14)
+          (emits {locals = variables} tt layouts.0 layouts.1 check.10 call (
             read-header tt (
-              validated-header
-                (sliced check.9 check.16 call range tt resume.2 resume.3 resume.4)))))
+              validated-header (
+                sliced check.10 check.17 call range tt layouts.2 layouts.3 (
+                  initialized alloc.4 alloc.5 first second (
+                    started head.5 take tt tt layouts.4 (
+                      dispatched
+                        {fs = map (λ row. arity-signature (total row.sizes.now)) ids.table.now}
+                        head.5 (rw head.8 at (mapped ids.table.now head.0 reader head.6)) loop.9.0
+                        (rw loop.9.3 at (mapped ids.table.now loop.0 loop.4 loop.9.1)) loop.10.0
+                        (rw loop.10.3 at (mapped ids.table.now loop.1 loop.5 loop.10.1)) loop.11.0
+                        (rw loop.11.3 at (mapped ids.table.now loop.2 loop.6 loop.11.1)) loop.12.0
+                        (rw loop.12.3 at (mapped ids.table.now loop.3 loop.7 loop.12.1))
+                        (handler-site {ctx = ctx} loop.9) (handler-site {ctx = ctx} loop.10)
+                        (handler-site {ctx = ctx} loop.11) (handler-site {ctx = ctx} loop.12)
+                        resume.1))))))))
 
 abbrev pub source : Buffers → Codec → ℕ
 source ids decode = ids.decoder

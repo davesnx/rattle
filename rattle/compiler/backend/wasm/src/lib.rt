@@ -9,9 +9,12 @@ use base::ItemId;
 use mir::BinaryOp::{self, Add, BitAnd, Div, Gt, Lt, Mul, Ne, Rem, Sub};
 use mir::Mode::{Strict, Wrapping};
 use mir::Operand::{Constant, Copy};
-use mir::Rvalue::{AddressOf, Binary, Cast, Construct, Extract, Load, Operand};
+use mir::Rvalue::{
+    AddressOf, Binary, Cast, Construct, Extract, Intrinsic, Load, Operand, SizeOf, Unary,
+};
+use mir::UnaryOp::Not;
 use mir::Statement::{
-    Abort, Assign, Block, Bulk, Call, Cond, Exit, Return, Store, Unreachable, WithStorage,
+    Abort, Assign, Block, Bulk, Call, Cond, Exit, Loop, Return, Store, Unreachable, WithStorage,
 };
 use mir::Ty::{Int, NonNull, RawPointer, Unit, Usize};
 use mir::{
@@ -30,10 +33,11 @@ ghost { from Rattle.mir.specs.Left use all_left };
 ghost { from native.List use get_elem? };
 ghost { from Rattle.wasm.specs use Typed, model-of as model_of, scalar };
 ghost { from RattleDenotation.Program use Program };
-ghost { from RattleLanguage.Syntax use assign, binary, int, mul, strict, u64, usize, ◌⨾◌ };
+ghost { from RattleLanguage.Syntax use assign, binary, int, mul, skip, strict, u64, usize, ◌⨾◌ };
 ghost { from RattleWasm.Binary use Unsigned };
 ghost { from RattleWasm.Machine use Callee };
 ghost { from RattleWasm.Module use Decodes, Valid, Module as Model };
+ghost { from RattleWasmOutput.Allocate use work as zeros_body };
 ghost { from RattleWasmOutput.Branch use SliceCopy, copy-body as copy_body };
 ghost { from RattleWasmOutput.Branch use BinaryLeaf, operation, operation-code as operation_code, operation-type as operation_type };
 ghost { from RattleWasmOutput.Operators use Checked, Direct, Stride, Width };
@@ -45,7 +49,11 @@ ghost { from RattleWasmOutput.Decompress use body as decoding, prefix as decode_
 ghost { from RattleWasmOutput.Decompress use header, header-byte as header_byte, header-code as header_code };
 ghost { from RattleWasmOutput.Decompress use tests, validate-header as validate_header, validation-code as validation_code };
 ghost { from RattleWasmOutput.Decompress use payload, payload-code as payload_code };
+ghost { from RattleWasmOutput.Decompress use setup, setup-code as setup_code };
 ghost { from RattleWasmOutput.Decompress use Subrange, range-body as range_body };
+ghost { from RattleWasmOutput.Decompress use block-tests as block_tests };
+ghost { from RattleWasmOutput.Dispatch use dispatch, pair };
+ghost { from RattleWasmOutput.Take use chunk, work as take_body };
 ghost { from RattleWasmOutput.First use Length };
 ghost { from RattleWasmOutput.Rules use Fetches, Scatter, ShiftGuard, Target, total as word_count };
 ghost { from RattleWasmOutput.Rules use Gets, Packing, Places, Pushes, PushesAll, slot, span, Builds };
@@ -2803,6 +2811,129 @@ fn binary_leaf(module: &Module<'_>, index: usize, source: &PackedFunction) -> Op
     operation_entry(module, index, opcode, scalar, choose)
 }
 
+fn expected_zeros(maximum: ItemId) -> BodyBuf
+    ensures { body_of result ≡ zeros_body maximum }
+{
+    let mut failed = BodyBuf::new();
+    failed.push(&Abort(AbortKind::UserAbort));
+    failed.push(&Unreachable);
+    let mut body = BodyBuf::new();
+    body.push(&Assign(6, SizeOf(Ty::Term(0))));
+    body.push(&Assign(3, Binary(Mul(Strict), Usize, Copy(0), Copy(6))));
+    body.push(&Assign(
+        9,
+        Binary(Add(Strict), Usize, Copy(3), Constant(Usize, 65535)),
+    ));
+    body.push(&Assign(
+        8,
+        Binary(Div(Strict), Usize, Copy(9), Constant(Usize, 65536)),
+    ));
+    body.push(&Call(
+        7,
+        FunctionRef::Function(maximum, List::empty()),
+        List::new(&[Copy(8), Constant(Usize, 1)]),
+    ));
+    body.push(&Assign(
+        4,
+        Binary(Mul(Strict), Usize, Copy(7), Constant(Usize, 65536)),
+    ));
+    body.push(&Assign(
+        5,
+        Intrinsic(mir::Intrinsic::MapPages, List::new(&[Copy(4)])),
+    ));
+    body.push(&Assign(12, Operand(Copy(5))));
+    body.push(&Assign(11, Intrinsic(mir::Intrinsic::Addr, List::new(&[Copy(12)]))));
+    body.push(&Assign(
+        10,
+        Binary(BinaryOp::Eq, Usize, Copy(11), Constant(Usize, 0)),
+    ));
+    body.push(&Cond(Copy(10), failed.as_body(), Body::empty()));
+    body.push(&Assign(15, Operand(Copy(5))));
+    body.push(&Assign(
+        14,
+        Construct(Ty::Term(2), 0, List::new(&[Copy(15), Copy(0)])),
+    ));
+    let fields = [Copy(16), Copy(18)];
+    body.push(&Assign(18, Extract(Copy(14), 0, 1)));
+    body.push(&Assign(16, Extract(Copy(14), 0, 0)));
+    body.push(&Assign(2, Construct(Ty::Term(2), 0, List::new(&fields))));
+    body.push(&Assign(18, Extract(Copy(2), 0, 1)));
+    body.push(&Assign(16, Extract(Copy(2), 0, 0)));
+    body.push(&Assign(1, Construct(Ty::Term(2), 0, List::new(&fields))));
+    body.push(&Return(Copy(1)));
+    body
+}
+
+fn zeros(
+    module: &Module<'_>,
+    table: &[Instance<'_>],
+    index: usize,
+    item: Instance<'_>,
+    size: u8,
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now →
+            specs.Zeros (model_of module.now) table.now index item size
+    }
+{
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32, I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [I64] = narrow(27, locals)? else {
+        return None
+    };
+    let target = *code.get(66)?;
+    if target >= 128 {
+        return None;
+    }
+    let maximum = table.get(target as usize)?;
+    let [] = maximum.arguments else { return None };
+    let [1, 1] = maximum.sizes else { return None };
+    if maximum.width != 1 {
+        return None;
+    }
+    let helper = maximum.source.get();
+    let Entry::Start = helper.entry else {
+        return None
+    };
+    if !helper
+        .body
+        .is_same(&expected_operation(Gt, Usize, true).as_body())
+    {
+        return None;
+    }
+    operation_entry(module, target as usize, 75, I32, true)?;
+    let function = item.source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    if !function.body.is_same(&expected_zeros(maximum.id).as_body()) {
+        return None;
+    }
+    same(
+        code,
+        &[
+            65, size, 33, 8, 32, 0, 173, 32, 8, 173, 126, 34, 27, 167, 173, 32, 27, 82, 4, 64, 0,
+            11, 32, 27, 167, 33, 5, 32, 5, 173, 65, 255, 255, 3, 173, 124, 34, 27, 167, 173, 32,
+            27, 82, 4, 64, 0, 11, 32, 27, 167, 33, 11, 32, 11, 65, 128, 128, 4, 110, 33, 10, 32,
+            10, 65, 1, 16, target, 33, 9, 32, 9, 173, 65, 128, 128, 4, 173, 126, 34, 27, 167, 173,
+            32, 27, 82, 4, 64, 0, 11, 32, 27, 167, 33, 6, 2, 127, 65, 0, 32, 6, 69, 13, 0, 32, 6,
+            65, 128, 128, 128, 128, 2, 75, 13, 0, 32, 6, 65, 255, 255, 3, 106, 65, 16, 118, 35, 1,
+            106, 34, 26, 65, 128, 192, 0, 75, 13, 0, 32, 26, 63, 0, 75, 4, 64, 32, 26, 63, 0, 107,
+            64, 0, 65, 127, 70, 4, 64, 65, 0, 12, 2, 11, 11, 26, 35, 1, 65, 16, 116, 35, 1, 65, 16,
+            116, 65, 0, 32, 6, 252, 11, 0, 32, 26, 36, 1, 11, 33, 7, 32, 7, 33, 14, 32, 14, 33, 13,
+            32, 13, 65, 0, 70, 33, 12, 32, 12, 4, 64, 0, 0, 5, 11, 32, 7, 33, 17, 32, 17, 32, 0,
+            33, 16, 33, 15, 32, 16, 33, 20, 32, 15, 33, 18, 32, 18, 32, 20, 33, 4, 33, 3, 32, 4,
+            33, 20, 32, 3, 33, 18, 32, 18, 32, 20, 33, 2, 33, 1, 32, 1, 32, 2, 15, 0, 11,
+        ],
+    )?;
+    Some(())
+}
+
 fn expected_forward(id: ItemId) -> BodyBuf
     ensures { body_of result ≡ forwarding id }
 {
@@ -3239,16 +3370,82 @@ fn payload_body(mut body: Body<'_>, len: ItemId, slice: ItemId) -> Option<Body<'
     Some(body)
 }
 
-fn decoder_code(code: &[u8], index: usize, slice: u8) -> Option<&[u8]>
+fn setup_body(mut body: Body<'_>, zeros: ItemId) -> Option<Body<'_>>
     ensures {
         elim result [
-          | Some inner ↦ (index < 128) × (slice < 128) × (code.now ≡ decode_prefix index ++ (header_code ++ (validation_code ++ (payload_code index slice ++ inner.now))))
+          | Some rest ↦ body_of body ≡ setup zeros (body_of rest)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Call(8, FunctionRef::Function(first, mut types), mut args) = body.next()? else {
+        return None
+    };
+    let GenericArg::Known(0) = types.next()? else {
+        return None
+    };
+    let GenericArg::Known(11) = types.next()? else {
+        return None
+    };
+    let Constant(Usize, 320) = args.next()? else {
+        return None
+    };
+    if first != zeros || types.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(37, Binary(Add(Strict), Usize, Constant(Usize, 16), Constant(Usize, 288))) =
+        body.next()?
+    else {
+        return None
+    };
+    let Call(9, FunctionRef::Function(main, mut types), mut args) = body.next()? else {
+        return None
+    };
+    let GenericArg::Known(5) = types.next()? else {
+        return None
+    };
+    let GenericArg::Known(12) = types.next()? else {
+        return None
+    };
+    let Copy(37) = args.next()? else { return None };
+    if main != zeros || types.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(38, Binary(Add(Strict), Usize, Constant(Usize, 16), Constant(Usize, 32))) =
+        body.next()?
+    else {
+        return None
+    };
+    let Call(10, FunctionRef::Function(back, mut types), mut args) = body.next()? else {
+        return None
+    };
+    let GenericArg::Known(5) = types.next()? else {
+        return None
+    };
+    let GenericArg::Known(12) = types.next()? else {
+        return None
+    };
+    let Copy(38) = args.next()? else { return None };
+    if back != zeros || types.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(11, Operand(Constant(Ty::Bool, 0))) = body.next()? else {
+        return None
+    };
+    Some(body)
+}
+
+fn decoder_code(code: &[u8], index: usize, slice: u8, lengths: u8, symbols: u8) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some inner ↦ (index < 128) × (slice < 128) × (lengths < 128) × (symbols < 128)
+            × (code.now ≡ decode_prefix index ++ (header_code ++ (validation_code ++ (payload_code index slice ++ (setup_code lengths symbols ++ inner.now)))))
             × ((middle : List ℕ) × (inner.now ≡ middle ++ decode_suffix))
           | None ↦ ⊤
         ]
     }
 {
-    if index >= 128 || slice >= 128 {
+    if index >= 128 || slice >= 128 || lengths >= 128 || symbols >= 128 {
         return None;
     }
     let prefix = [
@@ -3837,6 +4034,50 @@ fn decoder_code(code: &[u8], index: usize, slice: u8) -> Option<&[u8]>
         54,
         0,
         8,
+        65,
+        192,
+        2,
+        16,
+        lengths,
+        33,
+        11,
+        33,
+        10,
+        65,
+        16,
+        65,
+        160,
+        2,
+        106,
+        33,
+        52,
+        32,
+        52,
+        16,
+        symbols,
+        33,
+        13,
+        33,
+        12,
+        65,
+        16,
+        65,
+        32,
+        106,
+        33,
+        53,
+        32,
+        53,
+        16,
+        symbols,
+        33,
+        15,
+        33,
+        14,
+        65,
+        0,
+        33,
+        16,
     ];
     let suffix = [
         35, 0, 65, 16, 106, 36, 0, 35, 0, 65, 16, 106, 36, 0, 32, 4, 15, 0, 11,
@@ -3846,6 +4087,531 @@ fn decoder_code(code: &[u8], index: usize, slice: u8) -> Option<&[u8]>
     let (_, end) = inner.split_at_checked(inner.len().checked_sub(suffix.len())?)?;
     same(end, &suffix)?;
     Some(inner)
+}
+
+fn expected_block_tests() -> BodyBuf
+    ensures { body_of result ≡ block_tests }
+{
+    let mut next = BodyBuf::new();
+    next.push(&Exit(0));
+    let mut valid = BodyBuf::new();
+    valid.push(&Exit(1));
+    let mut failed = BodyBuf::new();
+    failed.push(&Assign(
+        43,
+        Load(Place {
+            pointer: Copy(6),
+            ty: Ty::Term(3),
+            projections: List::new(&[Projection::Field(0, 2)]),
+        }),
+    ));
+    failed.push(&Cond(Copy(43), Body::empty(), next.as_body()));
+    failed.push(&Exit(1));
+    let mut reserved = BodyBuf::new();
+    reserved.push_block(&mut failed);
+    reserved.push(&Assign(
+        44,
+        Binary(BinaryOp::Eq, Usize, Copy(40), Constant(Usize, 3)),
+    ));
+    reserved.push(&Cond(Copy(44), Body::empty(), valid.as_body()));
+    let mut invalid = BodyBuf::new();
+    invalid.push_block(&mut reserved);
+    invalid.push(&Return(Constant(Int(IntTy::I32), 4294967294)));
+    let mut guard = BodyBuf::new();
+    guard.push_block(&mut invalid);
+    guard
+}
+
+fn expected_chunk(minimum: ItemId) -> BodyBuf
+    ensures { body_of result ≡ chunk minimum }
+{
+    let mut body = BodyBuf::new();
+    let pos = [Projection::Field(0, 1)];
+    body.push(&Assign(
+        15,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&pos),
+        }),
+    ));
+    body.push(&Assign(12, Binary(BitAnd, Usize, Copy(15), Constant(Usize, 7))));
+    body.push(&Assign(16, Binary(Sub(Strict), Usize, Copy(1), Copy(4))));
+    body.push(&Assign(17, Binary(Sub(Strict), Usize, Constant(Usize, 8), Copy(12))));
+    body.push(&Call(
+        13,
+        FunctionRef::Function(minimum, List::empty()),
+        List::new(&[Copy(16), Copy(17)]),
+    ));
+    body.push(&Assign(
+        19,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&pos),
+        }),
+    ));
+    body.push(&Assign(
+        18,
+        Binary(
+            BinaryOp::Shr(Strict),
+            Usize,
+            Copy(19),
+            Constant(Int(IntTy::I32), 3),
+        ),
+    ));
+    body.push(&Assign(
+        30,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&[Projection::Field(0, 0), Projection::Field(0, 1)]),
+        }),
+    ));
+    body.push(&Assign(
+        28,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&[Projection::Field(0, 0), Projection::Field(0, 0)]),
+        }),
+    ));
+    body.push(&Assign(30, Binary(Sub(Strict), Usize, Copy(30), Copy(18))));
+    body.push(&Assign(30, Binary(Sub(Strict), Usize, Copy(30), Constant(Usize, 1))));
+    body.push(&Assign(
+        34,
+        AddressOf(Place {
+            pointer: Copy(28),
+            ty: Int(IntTy::U8),
+            projections: List::new(&[Projection::Further(Copy(18))]),
+        }),
+    ));
+    body.push(&Assign(
+        20,
+        Load(Place {
+            pointer: Copy(34),
+            ty: Int(IntTy::U8),
+            projections: List::empty(),
+        }),
+    ));
+    body.push(&Assign(14, Cast(Int(IntTy::U8), Usize, Copy(20))));
+    body.push(&Assign(23, Binary(BinaryOp::Shr(Strict), Usize, Copy(14), Copy(12))));
+    body.push(&Assign(
+        25,
+        Binary(BinaryOp::Shl(Strict), Usize, Constant(Usize, 1), Copy(13)),
+    ));
+    body.push(&Assign(24, Binary(Sub(Strict), Usize, Copy(25), Constant(Usize, 1))));
+    body.push(&Assign(22, Binary(BitAnd, Usize, Copy(23), Copy(24))));
+    body.push(&Assign(21, Binary(BinaryOp::Shl(Strict), Usize, Copy(22), Copy(4))));
+    body.push(&Assign(3, Binary(BinaryOp::BitOr, Usize, Copy(3), Copy(21))));
+    body.push(&Assign(
+        26,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&pos),
+        }),
+    ));
+    body.push(&Assign(27, Binary(Add(Strict), Usize, Copy(26), Copy(13))));
+    body.push(&Store(
+        Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&pos),
+        },
+        Copy(27),
+    ));
+    body.push(&Assign(4, Binary(Add(Strict), Usize, Copy(4), Copy(13))));
+    body
+}
+
+fn expected_take(len: ItemId, minimum: ItemId) -> BodyBuf
+    ensures { body_of result ≡ take_body len minimum }
+{
+    let mut failed = BodyBuf::new();
+    failed.push(&Store(
+        Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&[Projection::Field(0, 2)]),
+        },
+        Constant(Ty::Bool, 1),
+    ));
+    failed.push(&Return(Constant(Usize, 0)));
+    let mut body = BodyBuf::new();
+    body.push(&Assign(
+        9,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&[Projection::Field(0, 0)]),
+        }),
+    ));
+    body.push(&Call(
+        8,
+        FunctionRef::Function(len, List::new(&[GenericArg::Known(1)])),
+        List::new(&[Copy(9)]),
+    ));
+    body.push(&Assign(7, Binary(Mul(Strict), Usize, Copy(8), Constant(Usize, 8))));
+    body.push(&Assign(
+        10,
+        Load(Place {
+            pointer: Copy(0),
+            ty: Ty::Term(0),
+            projections: List::new(&[Projection::Field(0, 1)]),
+        }),
+    ));
+    body.push(&Assign(6, Binary(Sub(Strict), Usize, Copy(7), Copy(10))));
+    body.push(&Assign(5, Binary(Gt, Usize, Copy(1), Copy(6))));
+    body.push(&Cond(Copy(5), failed.as_body(), Body::empty()));
+    body.push(&Assign(3, Operand(Constant(Usize, 0))));
+    body.push(&Assign(4, Operand(Constant(Usize, 0))));
+    let mut leave = BodyBuf::new();
+    leave.push(&Exit(1));
+    let mut iteration = BodyBuf::new();
+    iteration.push(&Assign(11, Binary(Lt, Usize, Copy(4), Copy(1))));
+    iteration.push(&Cond(Copy(11), expected_chunk(minimum).as_body(), leave.as_body()));
+    let mut block = BodyBuf::new();
+    block.push_loop(&mut iteration);
+    body.push_block(&mut block);
+    body.push(&Assign(2, Operand(Copy(3))));
+    body.push(&Return(Copy(2)));
+    body
+}
+
+fn bit_reader(module: &Module<'_>, ids: Buffers<'_>, index: usize, item: Instance<'_>) -> Option<()>
+    ensures { result ≡ Some tt → Typed module.now → specs.Reader (model_of module.now) ids index item }
+{
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [I64] = narrow(38, locals)? else {
+        return None
+    };
+    let length = *code.get(19)?;
+    let target = *code.get(163)?;
+    if length >= 128 || length as usize != ids.narrow || target >= 128 {
+        return None;
+    }
+    let len = ids.table.get(ids.narrow)?;
+    let [2] = len.sizes else { return None };
+    if len.width != 1 {
+        return None;
+    }
+    arguments(item, List::new(&[GenericArg::Known(1)]), len.arguments)?;
+    let minimum = ids.table.get(target as usize)?;
+    let [] = minimum.arguments else { return None };
+    let [1, 1] = minimum.sizes else { return None };
+    if minimum.width != 1 {
+        return None;
+    }
+    let helper = minimum.source.get();
+    let Entry::Start = helper.entry else {
+        return None
+    };
+    if !helper
+        .body
+        .is_same(&expected_operation(Lt, Usize, true).as_body())
+    {
+        return None;
+    }
+    operation_entry(module, target as usize, 73, I32, true)?;
+    let function = item.source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    if !function
+        .body
+        .is_same(&expected_take(len.id, minimum.id).as_body())
+    {
+        return None;
+    }
+    same(
+        code,
+        &[
+            32, 0, 40, 0, 0, 32, 0, 40, 0, 4, 33, 10, 33, 9, 32, 9, 32, 10, 16, length, 33, 8, 32,
+            8, 173, 65, 8, 173, 126, 34, 38, 167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33,
+            7, 32, 0, 65, 8, 106, 40, 0, 0, 33, 11, 32, 7, 173, 32, 11, 173, 125, 34, 38, 167, 173,
+            32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 6, 32, 1, 32, 6, 75, 33, 5, 32, 5, 4, 64,
+            32, 0, 65, 12, 106, 65, 1, 58, 0, 0, 65, 0, 15, 5, 11, 65, 0, 33, 3, 65, 0, 33, 4, 2,
+            64, 3, 64, 32, 4, 32, 1, 73, 33, 12, 32, 12, 4, 64, 32, 0, 65, 8, 106, 40, 0, 0, 33,
+            16, 32, 16, 65, 7, 113, 33, 13, 32, 1, 32, 4, 107, 33, 17, 65, 8, 32, 13, 107, 33, 18,
+            32, 17, 32, 18, 16, target, 33, 14, 32, 0, 65, 8, 106, 40, 0, 0, 33, 20, 65, 3, 65, 32,
+            79, 4, 64, 0, 11, 32, 20, 65, 3, 118, 33, 19, 32, 0, 65, 4, 106, 40, 0, 0, 33, 31, 32,
+            0, 65, 0, 106, 40, 0, 0, 33, 29, 32, 31, 173, 32, 19, 173, 125, 34, 38, 167, 173, 32,
+            38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 31, 32, 31, 173, 65, 1, 173, 125, 34, 38, 167,
+            173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 31, 32, 29, 32, 19, 106, 33, 35, 32,
+            35, 45, 0, 0, 33, 21, 32, 21, 33, 15, 32, 13, 65, 32, 79, 4, 64, 0, 11, 32, 15, 32, 13,
+            118, 33, 24, 32, 14, 65, 32, 79, 4, 64, 0, 11, 65, 1, 32, 14, 116, 33, 26, 32, 26, 173,
+            65, 1, 173, 125, 34, 38, 167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 25, 32,
+            24, 32, 25, 113, 33, 23, 32, 4, 65, 32, 79, 4, 64, 0, 11, 32, 23, 32, 4, 116, 33, 22,
+            32, 3, 32, 22, 114, 33, 3, 32, 0, 65, 8, 106, 40, 0, 0, 33, 27, 32, 27, 173, 32, 14,
+            173, 124, 34, 38, 167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 28, 32, 0, 65,
+            8, 106, 32, 28, 54, 0, 0, 32, 4, 173, 32, 14, 173, 124, 34, 38, 167, 173, 32, 38, 82,
+            4, 64, 0, 11, 32, 38, 167, 33, 4, 5, 12, 2, 11, 12, 0, 11, 11, 32, 3, 33, 2, 32, 2, 15,
+            0, 11,
+        ],
+    )
+}
+
+fn expected_pair(src: u32, dst: u32, ty: u32) -> BodyBuf
+    ensures { body_of result ≡ pair src dst ty skip }
+{
+    let mut body = BodyBuf::new();
+    body.push(&Assign(107, Extract(Copy(src), 0, 1)));
+    body.push(&Assign(105, Extract(Copy(src), 0, 0)));
+    body.push(&Assign(
+        dst,
+        Construct(Ty::Term(ty), 0, List::new(&[Copy(105), Copy(107)])),
+    ));
+    body
+}
+
+fn expected_dispatch(stored: ItemId, dynamic: ItemId, fixed: ItemId, compressed: ItemId) -> BodyBuf
+    ensures { body_of result ≡ dispatch stored dynamic fixed compressed }
+{
+    let mut invalid = BodyBuf::new();
+    invalid.push(&Return(Constant(Int(IntTy::I32), 4294967294)));
+    let bits = AddressOf(Place {
+        pointer: Copy(6),
+        ty: Ty::Term(3),
+        projections: List::empty(),
+    });
+    let window = AddressOf(Place {
+        pointer: Copy(7),
+        ty: Ty::Term(4),
+        projections: List::empty(),
+    });
+    let mut raw = BodyBuf::new();
+    raw.push(&Assign(48, bits));
+    raw.push(&Assign(47, window));
+    raw.push(&Call(
+        41,
+        FunctionRef::Function(stored, List::empty()),
+        List::new(&[Copy(47), Copy(48)]),
+    ));
+
+    let mut build = BodyBuf::new();
+    build.push(&Assign(
+        52,
+        AddressOf(Place {
+            pointer: Copy(6),
+            ty: Ty::Term(3),
+            projections: List::empty(),
+        }),
+    ));
+    build.append(&mut expected_pair(10, 57, 6));
+    build.append(&mut expected_pair(8, 54, 2));
+    build.append(&mut expected_pair(9, 56, 6));
+    build.push(&Call(
+        51,
+        FunctionRef::Function(dynamic, List::empty()),
+        List::new(&[Copy(52), Copy(54), Copy(56), Copy(57)]),
+    ));
+    build.push(&Assign(50, Unary(Not, Ty::Bool, Copy(51))));
+    build.push(&Cond(Copy(50), invalid.as_body(), Body::empty()));
+    build.push(&Assign(11, Operand(Constant(Ty::Bool, 0))));
+
+    let mut cache = expected_pair(10, 65, 6);
+    cache.append(&mut expected_pair(8, 62, 2));
+    cache.append(&mut expected_pair(9, 64, 6));
+    cache.push(&Call(
+        60,
+        FunctionRef::Function(fixed, List::empty()),
+        List::new(&[Copy(62), Copy(64), Copy(65)]),
+    ));
+    cache.push(&Assign(59, Unary(Not, Ty::Bool, Copy(60))));
+    cache.push(&Cond(Copy(59), invalid.as_body(), Body::empty()));
+    cache.push(&Assign(11, Operand(Constant(Ty::Bool, 1))));
+    let mut reuse = BodyBuf::new();
+    reuse.push(&Assign(58, Unary(Not, Ty::Bool, Copy(11))));
+    reuse.push(&Cond(Copy(58), cache.as_body(), Body::empty()));
+
+    let mut coded = BodyBuf::new();
+    coded.push(&Assign(
+        49,
+        Binary(BinaryOp::Eq, Usize, Copy(40), Constant(Usize, 2)),
+    ));
+    coded.push(&Cond(Copy(49), build.as_body(), reuse.as_body()));
+    coded.push(&Assign(
+        68,
+        AddressOf(Place {
+            pointer: Copy(6),
+            ty: Ty::Term(3),
+            projections: List::empty(),
+        }),
+    ));
+    coded.append(&mut expected_pair(9, 69, 9));
+    coded.append(&mut expected_pair(10, 70, 9));
+    coded.push(&Assign(
+        67,
+        AddressOf(Place {
+            pointer: Copy(7),
+            ty: Ty::Term(4),
+            projections: List::empty(),
+        }),
+    ));
+    coded.push(&Call(
+        41,
+        FunctionRef::Function(compressed, List::empty()),
+        List::new(&[Copy(67), Copy(68), Copy(69), Copy(70)]),
+    ));
+
+    let mut failed = BodyBuf::new();
+    failed.push(&Assign(72, Operand(Copy(41))));
+    failed.push(&Return(Copy(72)));
+    let mut last = BodyBuf::new();
+    last.push(&Exit(1));
+    let mut body = BodyBuf::new();
+    body.push(&Assign(
+        45,
+        Binary(BinaryOp::Eq, Usize, Copy(40), Constant(Usize, 0)),
+    ));
+    body.push(&Cond(Copy(45), raw.as_body(), coded.as_body()));
+    body.push(&Assign(
+        71,
+        Binary(Ne, Int(IntTy::I32), Copy(41), Constant(Int(IntTy::I32), 0)),
+    ));
+    body.push(&Cond(Copy(71), failed.as_body(), Body::empty()));
+    body.push(&Assign(74, Binary(BitAnd, Usize, Copy(39), Constant(Usize, 1))));
+    body.push(&Assign(
+        73,
+        Binary(BinaryOp::Eq, Usize, Copy(74), Constant(Usize, 1)),
+    ));
+    body.push(&Cond(Copy(73), last.as_body(), Body::empty()));
+    body
+}
+
+fn check_dispatch(table: &[Instance<'_>], body: Body<'_>, code: &[u8]) -> Option<()>
+    ensures { result ≡ Some tt → specs.Dispatch table.now (body_of body) code.now }
+{
+    let s = *code.get(24)?;
+    let d = *code.get(118)?;
+    let f = *code.get(229)?;
+    let c = *code.get(321)?;
+    if s >= 128 || d >= 128 || f >= 128 || c >= 128 {
+        return None;
+    }
+    let stored = table.get(s as usize)?;
+    let dynamic = table.get(d as usize)?;
+    let fixed = table.get(f as usize)?;
+    let compressed = table.get(c as usize)?;
+    let [] = stored.arguments else { return None };
+    let [] = dynamic.arguments else { return None };
+    let [] = fixed.arguments else { return None };
+    let [] = compressed.arguments else {
+        return None
+    };
+    let [1, 1] = stored.sizes else { return None };
+    let [1, 2, 2, 2] = dynamic.sizes else {
+        return None
+    };
+    let [2, 2, 2] = fixed.sizes else { return None };
+    let [1, 1, 2, 2] = compressed.sizes else {
+        return None
+    };
+    if stored.width != 1 || dynamic.width != 1 || fixed.width != 1 || compressed.width != 1 {
+        return None;
+    }
+    let expected = expected_dispatch(stored.id, dynamic.id, fixed.id, compressed.id);
+    if !body.is_same(&expected.as_body()) {
+        return None;
+    }
+    let prefix = [
+        32, 55, 65, 0, 70, 33, 60, 32, 60, 4, 64, 32, 8, 33, 63, 32, 9, 33, 62, 32, 62, 32, 63, 16,
+        s, 33, 56, 5, 32, 55, 65, 2, 70, 33, 64, 32, 64, 4, 64, 32, 8, 33, 67, 32, 15, 33, 139, 1,
+        32, 14, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 77, 33, 76, 32, 11, 33, 139, 1, 32, 10, 33,
+        137, 1, 32, 137, 1, 32, 139, 1, 33, 71, 33, 70, 32, 13, 33, 139, 1, 32, 12, 33, 137, 1, 32,
+        137, 1, 32, 139, 1, 33, 75, 33, 74, 32, 67, 32, 70, 32, 71, 32, 74, 32, 75, 32, 76, 32, 77,
+        16, d, 33, 66, 32, 66, 69, 33, 65, 32, 65, 4, 64, 65, 126, 35, 0, 65, 32, 106, 36, 0, 15,
+        5, 11, 65, 0, 33, 16, 5, 32, 16, 69, 33, 78, 32, 78, 4, 64, 32, 15, 33, 139, 1, 32, 14, 33,
+        137, 1, 32, 137, 1, 32, 139, 1, 33, 90, 33, 89, 32, 11, 33, 139, 1, 32, 10, 33, 137, 1, 32,
+        137, 1, 32, 139, 1, 33, 84, 33, 83, 32, 13, 33, 139, 1, 32, 12, 33, 137, 1, 32, 137, 1, 32,
+        139, 1, 33, 88, 33, 87, 32, 83, 32, 84, 32, 87, 32, 88, 32, 89, 32, 90, 16, f, 33, 80, 32,
+        80, 69, 33, 79, 32, 79, 4, 64, 65, 126, 35, 0, 65, 32, 106, 36, 0, 15, 5, 11, 65, 1, 33,
+        16, 5, 11, 11, 32, 8, 33, 93, 32, 13, 33, 139, 1, 32, 12, 33, 137, 1, 32, 137, 1, 32, 139,
+        1, 33, 95, 33, 94, 32, 15, 33, 139, 1, 32, 14, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 97,
+        33, 96, 32, 9, 33, 92, 32, 92, 32, 93, 32, 94, 32, 95, 32, 96, 32, 97, 16, c, 33, 56, 11,
+        32, 56, 65, 0, 71, 33, 98, 32, 98, 4, 64, 32, 56, 33, 99, 32, 99, 35, 0, 65, 32, 106, 36,
+        0, 15, 5, 11, 32, 54, 65, 1, 113, 33, 101, 32, 101, 65, 1, 70, 33, 100, 32, 100, 4, 64, 12,
+        2, 5, 11, 12, 0, 11, 11,
+    ];
+    let (head, _) = code.split_at_checked(prefix.len())?;
+    same(head, &prefix)?;
+    Some(())
+}
+
+fn block_start(module: &Module<'_>, ids: Buffers<'_>, mut body: Body<'_>, code: &[u8]) -> Option<()>
+    ensures { result ≡ Some tt → Typed module.now → specs.BlockStart (model_of module.now) ids (body_of body) code.now }
+{
+    let Block(mut block) = body.next()? else {
+        return None
+    };
+    let Loop(mut iteration) = block.next()? else {
+        return None
+    };
+    if !block.is_empty() {
+        return None;
+    }
+    let Assign(
+        42,
+        AddressOf(
+            Place {
+                pointer: Copy(6),
+                ty: Ty::Term(3),
+                mut projections,
+            },
+        ),
+    ) = iteration.next()?
+    else {
+        return None
+    };
+    if projections.next().is_some() {
+        return None;
+    }
+    let Call(39, FunctionRef::Function(callee, mut terms), mut args) = iteration.next()? else {
+        return None
+    };
+    let Copy(42) = args.next()? else { return None };
+    let Constant(Usize, 3) = args.next()? else {
+        return None
+    };
+    if terms.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(40, Binary(BinaryOp::Shr(Strict), Usize, Copy(39), Constant(Int(IntTy::I32), 1))) =
+        iteration.next()?
+    else {
+        return None
+    };
+    let Block(guard) = iteration.next()? else {
+        return None
+    };
+    if !guard.is_same(&expected_block_tests().as_body()) {
+        return None;
+    }
+    let index = *code.get(13)?;
+    let reader = ids.table.get(index as usize)?;
+    let [] = reader.arguments else { return None };
+    let [1, 1] = reader.sizes else { return None };
+    if index >= 128 || reader.id != callee || reader.width != 1 {
+        return None;
+    }
+    bit_reader(module, ids, index as usize, *reader)?;
+    let prefix = [
+        2, 64, 3, 64, 32, 8, 33, 57, 32, 57, 65, 3, 16, index, 33, 54, 65, 1, 65, 32, 79, 4, 64, 0,
+        11, 32, 54, 65, 1, 118, 33, 55, 2, 64, 2, 64, 2, 64, 2, 64, 32, 8, 65, 12, 106, 45, 0, 0,
+        33, 58, 32, 58, 4, 64, 5, 12, 1, 11, 12, 1, 11, 32, 55, 65, 3, 70, 33, 59, 32, 59, 4, 64,
+        5, 12, 2, 11, 11, 65, 126, 35, 0, 65, 32, 106, 36, 0, 15, 11, 11,
+    ];
+    let (head, rest) = code.split_at_checked(prefix.len())?;
+    same(head, &prefix)?;
+    check_dispatch(ids.table, iteration, rest)?;
+    Some(())
 }
 
 fn decoder(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
@@ -3884,9 +4650,34 @@ fn decoder(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
     if slice.width != 2 {
         return None;
     }
-    payload_body(body, len.id, slice.id)?;
+    let setup = payload_body(body, len.id, slice.id)?;
     subrange(module, index as usize, slice.source)?;
-    decoder_code(code, ids.narrow, index)?;
+    let first = *code.get(589)?;
+    let second = *code.get(605)?;
+    let lengths = ids.table.get(first as usize)?;
+    let symbols = ids.table.get(second as usize)?;
+    let [1] = lengths.sizes else { return None };
+    let [1] = symbols.sizes else { return None };
+    if lengths.width != 2 || symbols.width != 2 || lengths.id != symbols.id {
+        return None;
+    }
+    arguments(
+        caller,
+        List::new(&[GenericArg::Known(0), GenericArg::Known(11)]),
+        lengths.arguments,
+    )?;
+    arguments(
+        caller,
+        List::new(&[GenericArg::Known(5), GenericArg::Known(12)]),
+        symbols.arguments,
+    )?;
+    argument(*lengths, 0, Argument::Type(Int(IntTy::U8)))?;
+    argument(*symbols, 0, Argument::Type(Int(IntTy::U32)))?;
+    zeros(module, ids.table, first as usize, *lengths, 1)?;
+    zeros(module, ids.table, second as usize, *symbols, 4)?;
+    let rest = setup_body(setup, lengths.id)?;
+    let inner = decoder_code(code, ids.narrow, index, first, second)?;
+    block_start(module, ids, rest, inner)?;
     Some(())
 }
 

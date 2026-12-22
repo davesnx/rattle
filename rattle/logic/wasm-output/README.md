@@ -99,9 +99,11 @@ The three buffer exports require a declared memory maximum of 8192 pages.
 lookup to establish the row for each of these instances.
 
 `compress` forwards to `compress_level` with level zero. For `decompress`,
-the checker matches the first 585 instruction bytes against the MIR for
-the length and header checks, the payload slice and the initial decoder
-state. It also checks the slice helper and both ways of releasing the two
+the checker matches the MIR and bytes for the header, payload slice, initial
+decoder state, scratch allocations and block loop. It checks `Bits.take`
+and dispatch to stored, fixed and dynamic block handlers. The remaining
+instructions, including the trailer checks, go through the same body checker
+as the handlers. It also checks the slice helper and both ways of releasing the two
 stack frames, including the early return of `-2` for inputs shorter than
 eight bytes. In the dynamic block reader, [`Fill`](src/Fill.antt) checks the 19-byte code
 length order, and `indexing` checks the bounds test and address calculation.

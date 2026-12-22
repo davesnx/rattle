@@ -135,7 +135,7 @@ no-nan : (v : Value) (n : ℕ) → scalar v ≡ some n → has_nan v ≡ false
 no-nan (aggregate _ _ (next_value v no_values)) n e = rw (no-nan v n e) refl
 no-nan _ _ e = grind
 
-uncons : (first : Value) (rest : Values) (ws : List ℕ)
+pub uncons : (first : Value) (rest : Values) (ws : List ℕ)
     → flat (next_value first rest) ≡ some ws
     → (n : ℕ) × (ns : List ℕ) × (scalar first ≡ some n) × (flat rest ≡ some ns) × (n ∷ ns ≡ ws)
 uncons first rest ws e = go (scalar first) refl (flat rest) refl
