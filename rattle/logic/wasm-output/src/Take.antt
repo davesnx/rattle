@@ -1,0 +1,689 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from RattleLanguage.Options use repeat
+from RattleLanguage.Syntax use
+    Body, FunctionId, add, address_of, assign, binary, bit_and, bit_or, block, bool, call, cast,
+    cond, constant, copy, deref, exit, field_of, function, further, gt, i32 as int32, int, known,
+    load, loop, lt, mul, operand, return, shl, shr, skip, store, strict, sub, u8, usize, ◌⨾◌
+from RattleWasm.Binary use byte, positive, terminal64
+from RattleWasm.Module use Code
+from RattleWasm.Numeric use add32, add64, and32, ge32, lt32, ne64, or32, shl32, shr32, sub32, sub64
+from RattleWasm.Typing use
+    Context, Expression, Labels, Signature, aligned, binary-op, br, call as invoke, const, end,
+    extend-u, get, i32, i64, if-else, if-then, leave, load as fetch, loop as in-loop, next, set,
+    store as put, tee, trap, wrap
+from RattleWasmOutput.Operators use
+    added-word, combined-word, difference-word, left-word, less-word, masked-word, more-word,
+    multiplied-word, shifted-word, subtracted-word, to-size
+from RattleWasmOutput.Records use
+    ReaderTypes, member, read-address, read-size, read-slice, reader-layouts, write-flag, write-size
+from RattleWasmOutput.Rules use
+    Emits, Sites, assigns, base-only, base-plus, blocks, calls, checks, computes, conds, converts,
+    copied, deeper, done, exits, found, load-word, loaded-all, loads, loads-field, loops, moves,
+    no-gets, no-sets, none-pushed, one-get, one-pushed, place-one, puts-field, returns, sets,
+    shift-guard, shifts, signed, through, through-pointer, truth, unchanged, worded
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub signature : Signature
+signature = record { parameters = [ i32, i32 ]; results = [ i32 ] }
+
+abbrev pub widths : List ℕ
+widths = repeat 7 1 ++ [ 2 ] ++ repeat 26 1
+
+abbrev pub chunk : FunctionId → Body
+chunk minimum =
+    assign 15 (load (member 1))
+    ⨾ assign 12 (binary bit_and usize (copy 15) (constant usize 7))
+    ⨾ assign 16 (binary (sub strict) usize (copy 1) (copy 4))
+    ⨾ assign 17 (binary (sub strict) usize (constant usize 8) (copy 12))
+    ⨾ call 13 (function minimum []) [ copy 16, copy 17 ]
+    ⨾ assign 19 (load (member 1))
+    ⨾ assign 18 (binary (shr strict) usize (copy 19) (constant (int int32) 3))
+    ⨾ assign 30 (load (field_of (member 0) 0 1))
+    ⨾ assign 28 (load (field_of (member 0) 0 0))
+    ⨾ assign 30 (binary (sub strict) usize (copy 30) (copy 18))
+    ⨾ assign 30 (binary (sub strict) usize (copy 30) (constant usize 1))
+    ⨾ assign 34 (address_of (further (deref (copy 28) (int u8)) (copy 18)))
+    ⨾ assign 20 (load (deref (copy 34) (int u8)))
+    ⨾ assign 14 (cast (int u8) usize (copy 20))
+    ⨾ assign 23 (binary (shr strict) usize (copy 14) (copy 12))
+    ⨾ assign 25 (binary (shl strict) usize (constant usize 1) (copy 13))
+    ⨾ assign 24 (binary (sub strict) usize (copy 25) (constant usize 1))
+    ⨾ assign 22 (binary bit_and usize (copy 23) (copy 24))
+    ⨾ assign 21 (binary (shl strict) usize (copy 22) (copy 4))
+    ⨾ assign 3 (binary bit_or usize (copy 3) (copy 21))
+    ⨾ assign 26 (load (member 1))
+    ⨾ assign 27 (binary (add strict) usize (copy 26) (copy 13))
+    ⨾ store (member 1) (copy 27)
+    ⨾ assign 4 (binary (add strict) usize (copy 4) (copy 13))
+    ⨾ skip
+
+abbrev pub work : FunctionId → FunctionId → Body
+work len minimum =
+    assign 9 (load (member 0))
+    ⨾ call 8 (function len [ known 1 ]) [ copy 9 ]
+    ⨾ assign 7 (binary (mul strict) usize (copy 8) (constant usize 8))
+    ⨾ assign 10 (load (member 1))
+    ⨾ assign 6 (binary (sub strict) usize (copy 7) (copy 10))
+    ⨾ assign 5 (binary gt usize (copy 1) (copy 6))
+    ⨾ cond (copy 5) (store (member 2) (constant bool 1) ⨾ return (constant usize 0) ⨾ skip) skip
+    ⨾ assign 3 (operand (constant usize 0))
+    ⨾ assign 4 (operand (constant usize 0))
+    ⨾ block (
+        loop (
+          assign 11 (binary lt usize (copy 4) (copy 1))
+          ⨾ cond (copy 11) (chunk minimum) (exit 1 ⨾ skip)
+          ⨾ skip)
+        ⨾ skip)
+    ⨾ assign 2 (operand (copy 3))
+    ⨾ return (copy 2)
+    ⨾ skip
+
+abbrev finish : List ℕ
+finish = [ 32, 3, 33, 2, 32, 2, 15, 0, 11 ]
+
+abbrev repeats : List ℕ
+repeats = [ 12, 0, 11, 11 ] ++ finish
+
+abbrev otherwise : List ℕ
+otherwise = [ 12, 2, 11 ] ++ repeats
+
+abbrev step : ℕ → List ℕ
+step j =
+    [ 32, 0, 65, 8, 106, 40, 0, 0, 33, 16, 32, 16, 65, 7, 113, 33, 13, 32, 1, 32, 4, 107, 33, 17,
+      65, 8, 32, 13, 107, 33, 18, 32, 17, 32, 18, 16, j, 33, 14, 32, 0, 65, 8, 106, 40, 0, 0, 33,
+      20, 65, 3, 65, 32, 79, 4, 64, 0, 11, 32, 20, 65, 3, 118, 33, 19, 32, 0, 65, 4, 106, 40, 0, 0,
+      33, 31, 32, 0, 65, 0, 106, 40, 0, 0, 33, 29, 32, 31, 173, 32, 19, 173, 125, 34, 38, 167, 173,
+      32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 31, 32, 31, 173, 65, 1, 173, 125, 34, 38, 167, 173,
+      32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 31, 32, 29, 32, 19, 106, 33, 35, 32, 35, 45, 0, 0,
+      33, 21, 32, 21, 33, 15, 32, 13, 65, 32, 79, 4, 64, 0, 11, 32, 15, 32, 13, 118, 33, 24, 32, 14,
+      65, 32, 79, 4, 64, 0, 11, 65, 1, 32, 14, 116, 33, 26, 32, 26, 173, 65, 1, 173, 125, 34, 38,
+      167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 25, 32, 24, 32, 25, 113, 33, 23, 32, 4,
+      65, 32, 79, 4, 64, 0, 11, 32, 23, 32, 4, 116, 33, 22, 32, 3, 32, 22, 114, 33, 3, 32, 0, 65, 8,
+      106, 40, 0, 0, 33, 27, 32, 27, 173, 32, 14, 173, 124, 34, 38, 167, 173, 32, 38, 82, 4, 64, 0,
+      11, 32, 38, 167, 33, 28, 32, 0, 65, 8, 106, 32, 28, 54, 0, 0, 32, 4, 173, 32, 14, 173, 124,
+      34, 38, 167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 4, 5 ]
+    ++ otherwise
+
+abbrev round : ℕ → List ℕ
+round j = [ 32, 4, 32, 1, 73, 33, 12, 32, 12, 4, 64 ] ++ step j
+
+abbrev pub entry : ℕ → ℕ → Code
+entry i j = record {
+  locals = repeat 36 i32 ++ [ i64 ];
+  code =
+      [ 32, 0, 40, 0, 0, 32, 0, 40, 0, 4, 33, 10, 33, 9, 32, 9, 32, 10, 16, i, 33, 8, 32, 8, 173,
+        65, 8, 173, 126, 34, 38, 167, 173, 32, 38, 82, 4, 64, 0, 11, 32, 38, 167, 33, 7, 32, 0, 65,
+        8, 106, 40, 0, 0, 33, 11, 32, 7, 173, 32, 11, 173, 125, 34, 38, 167, 173, 32, 38, 82, 4, 64,
+        0, 11, 32, 38, 167, 33, 6, 32, 1, 32, 6, 75, 33, 5, 32, 5, 4, 64, 32, 0, 65, 12, 106, 65, 1,
+        58, 0, 0, 65, 0, 15, 5, 11, 65, 0, 33, 3, 65, 0, 33, 4, 2, 64, 3, 64 ]
+      ++ round j;
+}
+
+abbrev inside : ℕ → Context
+inside j = record {
+  functions = repeat j signature ++ [ signature ];
+  locals = repeat 38 i32 ++ [ i64 ];
+  results = [ i32 ];
+  globals = [];
+  memory = true;
+}
+
+lookup : (j : ℕ) → get_elem? (inside j).functions j ≡ some signature
+lookup zero = refl
+lookup (suc j) = lookup j
+
+overflow : {j : ℕ} {ls : Labels} {rest : List ℕ}
+    → Expression (inside j) ([] ∷ ls) 11 (0 ∷ 11 ∷ rest) [] [] rest
+overflow = next trap end
+
+failed-typed : {rest : List ℕ}
+    → Expression
+        (inside 0)
+        [ [], [ i32 ] ]
+        5
+        ([ 32, 0, 65, 12, 106, 65, 1, 58, 0, 0, 65, 0, 15, 5 ] ++ rest)
+        [] [] rest
+failed-typed = next (get (byte omega) refl) (
+    next (const (positive omega omega λ last. absurd omega)) (
+      next (binary-op add32) (
+        next (const (positive omega omega λ last. absurd omega)) (
+          next
+            (put refl refl omega (
+              aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega))
+            (next (const (positive omega omega λ last. absurd omega))
+              (next (leave {before = []}) end))))))
+
+chunk-typed :
+    (j : ℕ) → j < 128 → Expression (inside j) [ [], [], [], [ i32 ] ] 5 (step j) [] [] otherwise
+chunk-typed j small = next (get (byte omega) refl) (
+    next (const (positive omega omega λ last. absurd omega)) (
+      next (binary-op add32) (
+        next
+          (fetch refl refl omega
+            (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega))
+          (next (set (byte omega) refl) (
+            next (get (byte omega) refl) (
+              next (const (positive omega omega λ last. absurd omega)) (
+                next (binary-op and32) (
+                  next (set (byte omega) refl) (
+                    next (get (byte omega) refl) (
+                      next (get (byte omega) refl) (
+                        next (binary-op sub32) (
+                          next (set (byte omega) refl) (
+                            next (const (positive omega omega λ last. absurd omega)) (
+                              next (get (byte omega) refl) (
+                                next (binary-op sub32) (
+                                  next (set (byte omega) refl) (
+                                    next (get (byte omega) refl) (
+                                      next (get (byte omega) refl) (
+                                        next
+                                          (invoke {f = signature} {s = []} (byte small) (lookup j))
+                                          (next (set (byte omega) refl) (
+                                            next (get (byte omega) refl) (
+                                              next
+                                                (const (positive omega omega λ last. absurd omega))
+                                                (next (binary-op add32) (
+                                                  next
+                                                    (fetch refl refl omega (
+                                                      aligned (byte omega) omega omega
+                                                        (terminal64 omega omega
+                                                          λ last. absurd omega)
+                                                        omega))
+                                                    (next (set (byte omega) refl) (
+                                                      next
+                                                        (const (
+                                                          positive omega omega
+                                                            λ last. absurd omega))
+                                                        (next
+                                                          (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                          (next (binary-op ge32) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op shr32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op add32) (
+                                                            next
+                                                            (fetch refl refl omega (
+                                                            aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega))
+                                                            (next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op add32) (
+                                                            next
+                                                            (fetch refl refl omega (
+                                                            aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega))
+                                                            (next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (binary-op sub64) (
+                                                            next (tee (byte omega) refl) (
+                                                            next wrap (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op ne64) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next wrap (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next extend-u (
+                                                            next (binary-op sub64) (
+                                                            next (tee (byte omega) refl) (
+                                                            next wrap (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op ne64) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next wrap (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op add32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (fetch refl refl omega (
+                                                            aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega))
+                                                            (next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op ge32) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op shr32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op ge32) (
+                                                            if-then overflow (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (get (byte omega) refl) (
+                                                            next (binary-op shl32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next extend-u (
+                                                            next (binary-op sub64) (
+                                                            next (tee (byte omega) refl) (
+                                                            next wrap (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op ne64) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next wrap (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op and32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op ge32) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op shl32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op or32) (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op add32) (
+                                                            next
+                                                            (fetch refl refl omega (
+                                                            aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega))
+                                                            (next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (binary-op add64) (
+                                                            next (tee (byte omega) refl) (
+                                                            next wrap (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op ne64) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next wrap (
+                                                            next (set (byte omega) refl) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (const (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (next (binary-op add32) (
+                                                            next (get (byte omega) refl) (
+                                                            next
+                                                            (put refl refl omega (
+                                                            aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega))
+                                                            (next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next extend-u (
+                                                            next (binary-op add64) (
+                                                            next (tee (byte omega) refl) (
+                                                            next wrap (
+                                                            next extend-u (
+                                                            next (get (byte omega) refl) (
+                                                            next (binary-op ne64) (
+                                                            if-then overflow (
+                                                            next (get (byte omega) refl) (
+                                                            next wrap
+                                                            (next (set (byte omega) refl) end)))))))
+                                                            ))))))))))))))))))))))))))))))))))))))))
+                                                            ))))))))))))))))))))))))))))))))))))))))
+                                                            ))))))))))))))))))))))))))))))))))))))))
+                                                            )))))))))))))))))))))))))))))))))))))
+
+otherwise-typed : {j : ℕ} → Expression (inside j) [ [], [], [], [ i32 ] ] 11 otherwise [] [] repeats
+otherwise-typed = br (byte omega) refl end
+
+round-typed :
+    (j : ℕ) → j < 128 → Expression (inside j) [ [], [], [ i32 ] ] 11 (round j) [] [] (11 ∷ finish)
+round-typed j small = next (get (byte omega) refl) (
+    next (get (byte omega) refl) (
+      next (binary-op lt32) (
+        next (set (byte omega) refl) (
+          next (get (byte omega) refl) (
+            if-else {ty = none} (chunk-typed j small) otherwise-typed
+              (br (byte omega) refl end))))))
+
+block-typed :
+    (j : ℕ) → j < 128 → Expression (inside j) [ [], [ i32 ] ] 11 (3 ∷ 64 ∷ round j) [] [] finish
+block-typed j small = in-loop {ty = none} (round-typed j small) end
+
+pub take-emits : {sites : Sites} {reads writes stacks : Type 0} {len minimum : FunctionId} {i j : ℕ}
+    → ReaderTypes sites.1.1
+    → reads
+    → stacks
+    → i < 128
+    → j < 128
+    → sites.0 (function len [ known 1 ]) i [ 2 ] 1
+    → sites.0 (function minimum []) j [ 1, 1 ] 1
+    → Emits 1 sites reads writes stacks
+        (1 ∷ 1 ∷ widths)
+        39 []
+        (work len minimum)
+        (entry i j).code
+        []
+take-emits {sites} {j = j} types read stack fits small len-site min-site =
+    let fields = reader-layouts sites.1.1 types in
+    loads-field stack fields.0 refl read-slice
+      (load-word (base-only (copied refl (one-get (byte omega) no-gets)))
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (load-word (base-only (copied refl (one-get (byte omega) no-gets)))
+          (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+          loaded-all))
+      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+      (calls
+        (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) none-pushed)
+        (byte fits) (place-one no-sets (byte omega)) refl omega len-site
+        (checks {ls' = [ [ i32 ] ]} multiplied-word (copied refl (one-get (byte omega) no-gets))
+          (worded (positive omega omega λ last. absurd omega)) (byte omega) (byte omega) overflow
+          (byte omega) (byte omega) refl omega omega omega
+          (loads-field stack fields.1 refl read-size
+            (load-word
+              (base-plus (copied refl (one-get (byte omega) no-gets))
+                (positive omega omega λ last. absurd omega))
+              (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+              loaded-all)
+            (place-one no-sets (byte omega)) refl omega
+            (checks {ls' = [ [ i32 ] ]} subtracted-word (copied refl (one-get (byte omega) no-gets))
+              (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
+              (byte omega) (byte omega) refl omega omega omega
+              (computes more-word (copied refl (one-get (byte omega) no-gets))
+                (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
+                (conds (copied refl (one-get (byte omega) no-gets)) failed-typed end
+                  (puts-field stack fields.2 refl
+                    (base-plus (copied refl (one-get (byte omega) no-gets))
+                      (positive omega omega λ last. absurd omega))
+                    (truth (positive omega omega λ last. absurd omega)) refl omega
+                    (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega)
+                      omega)
+                    refl write-flag (returns (worded (positive omega omega λ last. absurd omega))))
+                  done
+                  (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
+                    omega
+                    (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
+                      omega
+                      (blocks (block-typed j small)
+                        (loops (round-typed j small) (
+                          computes less-word (copied refl (one-get (byte omega) no-gets))
+                            (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
+                            (conds (copied refl (one-get (byte omega) no-gets))
+                              (chunk-typed j small) otherwise-typed
+                              (loads-field stack fields.1 refl read-size
+                                (load-word
+                                  (base-plus (copied refl (one-get (byte omega) no-gets))
+                                    (positive omega omega λ last. absurd omega))
+                                  (aligned (byte omega) omega omega
+                                    (terminal64 omega omega λ last. absurd omega) omega)
+                                  loaded-all)
+                                (place-one no-sets (byte omega)) refl omega
+                                (computes masked-word (copied refl (one-get (byte omega) no-gets))
+                                  (worded (positive omega omega λ last. absurd omega)) (byte omega)
+                                  refl omega
+                                  (computes difference-word
+                                    (copied refl (one-get (byte omega) no-gets))
+                                    (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+                                    omega
+                                    (computes difference-word
+                                      (worded (positive omega omega λ last. absurd omega))
+                                      (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+                                      omega
+                                      (calls
+                                        (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                          one-pushed (copied refl (one-get (byte omega) no-gets))
+                                            none-pushed))
+                                        (byte small) (place-one no-sets (byte omega)) refl omega
+                                        min-site
+                                        (loads-field stack fields.1 refl read-size
+                                          (load-word
+                                            (base-plus (copied refl (one-get (byte omega) no-gets))
+                                              (positive omega omega λ last. absurd omega))
+                                            (aligned (byte omega) omega omega
+                                              (terminal64 omega omega λ last. absurd omega) omega)
+                                            loaded-all)
+                                          (place-one no-sets (byte omega)) refl omega
+                                          (shift-guard {ls' = [ [ i32 ] ]} omega
+                                            (positive omega omega λ last. absurd omega)
+                                            (positive omega omega λ last. absurd omega) overflow
+                                            (computes shifted-word
+                                              (copied refl (one-get (byte omega) no-gets))
+                                              (signed (positive omega omega λ last. absurd omega))
+                                              (byte omega) refl omega
+                                              (loads-field stack fields.4 refl read-size
+                                                (load-word
+                                                  (base-plus
+                                                    (copied refl (one-get (byte omega) no-gets))
+                                                    (positive omega omega λ last. absurd omega))
+                                                  (aligned (byte omega) omega omega
+                                                    (terminal64 omega omega λ last. absurd omega)
+                                                    omega)
+                                                  loaded-all)
+                                                (place-one no-sets (byte omega)) refl omega
+                                                (loads-field stack fields.3 refl read-address
+                                                  (load-word
+                                                    (base-plus
+                                                      (copied refl (one-get (byte omega) no-gets))
+                                                      (positive omega omega λ last. absurd omega))
+                                                    (aligned (byte omega) omega omega
+                                                      (terminal64 omega omega λ last. absurd omega)
+                                                      omega)
+                                                    loaded-all)
+                                                  (place-one no-sets (byte omega)) refl omega
+                                                  (checks {ls' = [ [ i32 ] ]} subtracted-word
+                                                    (copied refl (one-get (byte omega) no-gets))
+                                                    (copied refl (one-get (byte omega) no-gets))
+                                                    (byte omega) (byte omega) overflow (byte omega)
+                                                    (byte omega) refl omega omega omega
+                                                    (checks {ls' = [ [ i32 ] ]} subtracted-word
+                                                      (copied refl (one-get (byte omega) no-gets))
+                                                      (worded
+                                                        (positive omega omega λ last. absurd omega))
+                                                      (byte omega) (byte omega) overflow
+                                                      (byte omega) (byte omega) refl omega omega
+                                                      omega
+                                                      (sets
+                                                        (moves
+                                                          (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                          (copied refl
+                                                            (one-get (byte omega) no-gets)))
+                                                        (byte omega) refl omega
+                                                        (loads read
+                                                          (through-pointer (
+                                                            copied refl
+                                                            (one-get (byte omega) no-gets)))
+                                                          (aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega)
+                                                          (byte omega) refl omega
+                                                          (sets
+                                                            (converts to-size
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            unchanged)
+                                                            (byte omega) refl omega
+                                                            (shifts {ls' = [ [ i32 ] ]} shifted-word
+                                                            (λ a b v n h e w. grind)
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (positive omega omega
+                                                            λ last. absurd omega)
+                                                            overflow
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) refl omega
+                                                            (shifts {ls' = [ [ i32 ] ]} left-word
+                                                            (λ a b v n h e w. grind)
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (positive omega omega
+                                                            λ last. absurd omega)
+                                                            overflow
+                                                            (worded (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) refl omega
+                                                            (checks {ls' = [ [ i32 ] ]}
+                                                            subtracted-word
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (worded (
+                                                            positive omega omega
+                                                            λ last. absurd omega))
+                                                            (byte omega) (byte omega) overflow
+                                                            (byte omega) (byte omega) refl omega
+                                                            omega omega
+                                                            (computes masked-word
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) refl omega
+                                                            (shifts {ls' = [ [ i32 ] ]} left-word
+                                                            (λ a b v n h e w. grind)
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (positive omega omega
+                                                            λ last. absurd omega)
+                                                            overflow
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) refl omega
+                                                            (computes combined-word
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) refl omega
+                                                            (loads-field stack fields.1 refl
+                                                            read-size
+                                                            (load-word
+                                                            (base-plus
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (positive omega omega
+                                                            λ last. absurd omega))
+                                                            (aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega)
+                                                            loaded-all)
+                                                            (place-one no-sets (byte omega)) refl
+                                                            omega
+                                                            (checks {ls' = [ [ i32 ] ]} added-word
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) (byte omega) overflow
+                                                            (byte omega) (byte omega) refl omega
+                                                            omega omega
+                                                            (puts-field stack fields.1 refl
+                                                            (base-plus
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (positive omega omega
+                                                            λ last. absurd omega))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            refl omega
+                                                            (aligned (byte omega) omega omega
+                                                            (terminal64 omega omega
+                                                            λ last. absurd omega)
+                                                            omega)
+                                                            refl write-size
+                                                            (checks {ls' = [ [ i32 ] ]} added-word
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (byte omega) (byte omega) overflow
+                                                            (byte omega) (byte omega) refl omega
+                                                            omega omega
+                                                            done)))))))))))))))))))))))))
+                              (exits (byte omega) (through (deeper found))) done)))
+                        (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+                          omega (returns (copied refl (one-get (byte omega) no-gets)))))))))))))
+  where
+    overflow : {rest : List ℕ} → Expression (inside 0) [ [], [ i32 ] ] 11 (0 ∷ 11 ∷ rest) [] [] rest
+    overflow = next trap end

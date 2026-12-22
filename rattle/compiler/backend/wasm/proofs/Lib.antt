@@ -11,9 +11,10 @@ from Rattle.mir.specs.Bodies use body_of
 from Rattle.wasm.specs use model-of
 from Rattle.wasm_output.crate.needs use
     argument-returns-goal, argument-returns-then-eq-goal, arithmetic-returns-goal,
-    arithmetic-returns-in-Some-goal, check_bound-returns-goal, decoder-returns-2-goal,
+    arithmetic-returns-in-Some-goal, bit_reader-returns-goal, block_start-returns-2-goal,
+    check_bound-returns-goal, check_dispatch-returns-goal, decoder-returns-2-goal,
     decoder_code-returns-goal, inspect_bound-returns-goal, instruction-returns-goal,
-    same-returns-then-eq-goal
+    same-returns-then-eq-goal, zeros-returns-goal
 from Rattle.wasm_output.specs use argument
 from Rattle.wasm_output.types use Argument
 from RattleLanguage.Syntax use Term
@@ -67,15 +68,45 @@ pub decoder_code-returns {𝓁} : decoder_code-returns-goal {𝓁}
 decoder_code-returns known =
     let rest = known.in_ok-head.field-0.1.now in
     let i = known.in_ok-checked_sub.field-0 in
-    (grind_qf, grind_qf, grind_qf (take-append-drop 585 known.args.code.now), (take i rest,
-      grind_qf (take-append-drop i rest)))
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf (take-append-drop 629 known.args.code.now),
+      (take i rest, grind_qf (take-append-drop i rest)))
+
+pub zeros-returns {𝓁} : zeros-returns-goal {𝓁}
+zeros-returns known _ typed = (known.in_ok-target.field-0.now, known.in_ok-maximum.field-0.now,
+    grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub bit_reader-returns {𝓁} : bit_reader-returns-goal {𝓁}
+bit_reader-returns known accepted typed = (known.in_ok-target.field-0.now,
+    known.in_ok-minimum.field-0.now, known.in_ok-len.field-0.now, grind_qf, grind_qf, grind_qf,
+    grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+    grind_qf, grind_qf)
+
+pub check_dispatch-returns {𝓁} : check_dispatch-returns-goal {𝓁}
+check_dispatch-returns known accepted = (known.in_ok-s.field-0.now, known.in_ok-d.field-0.now,
+    known.in_ok-f.field-0.now, known.in_ok-c.field-0.now, known.in_ok-stored.field-0.now,
+    known.in_ok-dynamic.field-0.now, known.in_ok-fixed.field-0.now,
+    known.in_ok-compressed.field-0.now, known.in_ok-head.field-0.1.now,
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf),
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf),
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf),
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf), grind_qf,
+    grind_qf (take-append-drop 378 known.args.code.now))
+
+pub block_start-returns-2 {𝓁} : block_start-returns-2-goal {𝓁}
+block_start-returns-2 known _ typed = (known.in_ok-index.field-0.now,
+    known.in_ok-reader.field-0.now, body_of known.borrow-next-10.new, body_of known.borrow-next.new,
+    known.in_ok-head.field-0.1.now, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+    grind_qf (take-append-drop 89 known.args.code.now), grind_qf, grind_qf)
 
 pub decoder-returns-2 {𝓁} : decoder-returns-2-goal {𝓁}
 decoder-returns-2 known _ typed = (known.in_ok-caller.field-0.now, known.in_ok-len.field-0.now,
-    body_of known.in_ok-payload_body.field-0, known.in_ok-decoder_code.field-0.now, grind_qf,
-    grind_qf, known.in_ok-index.field-0.now, known.in_ok-slice.field-0.now, grind_qf, grind_qf,
+    body_of known.in_ok-rest.field-0, known.in_ok-inner.field-0.now, grind_qf, grind_qf,
+    known.in_ok-index.field-0.now, known.in_ok-slice.field-0.now, (known.in_ok-first.field-0.now,
+      known.in_ok-second.field-0.now, known.in_ok-lengths.field-0.now,
+      known.in_ok-symbols.field-0.now, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+      grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf),
     grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
-    grind_qf, grind_qf, grind_qf)
+    grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
 
 pub arithmetic-returns-in-Some {𝓁} : arithmetic-returns-in-Some-goal {𝓁}
 arithmetic-returns-in-Some known _ typed = (reduced, grind_qf)

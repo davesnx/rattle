@@ -6,9 +6,10 @@ export before writing `zip.wasm`. The build still uses `--unproved`.
 When all three buffer exports are present, the checker also verifies their
 signatures, wrapper instructions and call targets in the same validated
 module. It checks direct calls in every body, the forwarding call from
-`compress` to `compress_level` at level zero, and the start of `decompress`
-through the stack stores of `Bits` and `Window`. It checks both the `u8` and `u32` instances
-of slice `len`, the payload slice helper, `copy_from_slice` and selected min, max and wrapping
+`compress` to `compress_level` at level zero, and `decompress` through
+the end of its block loop. It checks `Bits.take`, the
+`u8` and `u32` instances of `core::zeros` and slice `len`, the payload
+slice helper, `copy_from_slice` and selected min, max and wrapping
 arithmetic helpers. Only `compress_bound` has a complete proof for every
 reachable function.
 
@@ -65,8 +66,9 @@ scalar parameter and result types. For generic types it checks the
 proposed count of `i32` words against the signature. Deriving that count
 from the concrete field layout remains open.
 
-[`Decompress`](src/Decompress.antt) covers the decoder's first 585 instruction
-bytes. It checks the two stack allocations, the call to `len`, the minimum
+[`Decompress`](src/Decompress.antt) and [`Dispatch`](src/Dispatch.antt)
+cover the decoder's first 1,096 instruction bytes. They check the two
+stack allocations, the call to `len`, the minimum
 length of eight bytes, both header reads, and the method, window, dictionary
 and divisibility checks. An invalid header returns `-2` after releasing both
 frames. The payload starts after the two-byte header and ends before the
@@ -74,10 +76,33 @@ four-byte checksum. `range-leaf` covers all 191 instruction bytes of the
 slice helper, including the empty range. The decoder constructs `Bits`
 from that slice, position zero and a clear failure flag. It constructs
 `Window` from the output slice and an initial end of zero. The checker
-matches both records' stack stores and the final 19 bytes of frame cleanup.
+matches both records' stack stores, the three calls to `core::zeros`, the
+initial `have_fixed` flag and the final 19 bytes of frame cleanup.
+
+At the start of each block the checker matches the call to `bits.take(3)`
+and the shift `head >> 1`. It checks that the decoder loads `Bits.failed`
+at byte offset 12. If the flag is set or the block type is 3, the decoder
+releases both frames and returns `-2`.
+
+[`Take`](src/Take.antt) covers all 444 instruction bytes of `Bits.take`.
+It checks the input slice and position loads, the short-input path that
+sets `failed`, and the loop that assembles bits across byte boundaries.
+`reader-row` links the calls to `len` and `min` given `ReaderTypes` and
+the function lookup.
+
+The block loop calls `stored` for type 0. For type 2 it calls `dynamic`
+and clears `have_fixed`. For type 1 it calls `fixed` only when the tables
+need rebuilding. Both coded paths call `compressed`. The checker matches
+the four call targets and their arguments, propagation of a nonzero
+status, and the exit on the final block. The four callees still need
+their own body proofs.
+
+[`Records.decoder-layouts`](src/Records.antt) derives the 16-byte `Bits` and
+12-byte `Window` layouts and the encoding of their initialized fields.
 [`decoder-row`](../../compiler/backend/wasm/specs/Lib.antt) still requires
-the two MIR layouts, evidence that the fields encode to the expected bytes,
-and a derivation starting with `core::zeros(320)`. `encoder-row`
+`DecoderTypes` evidence for the program's declarations, generic arguments
+and type depth, plus a derivation of the code after the loop that checks
+input consumption and the Adler-32 trailer. `encoder-row`
 checks the forwarding body given the compiler's function lookup.
 
 [`Wrapper.with-helpers`](src/Wrapper.antt) builds a table from `Rows`.
@@ -96,8 +121,11 @@ order for assignments, struct construction and calls. [`Twice.pair-call`](src/Tw
 returns both words and `reversed-pair` rules out swapping their destinations.
 Struct construction flattens nested fields in declaration order. Each
 struct needs at least two fields. The direct field rule requires a two-word
-pair so the field index selects the right word. Single-field structs,
-projections from wider structs and checking the `i32` and `i64` layouts of every
+pair so the field index selects the right word. For fields in memory,
+`FieldAt` checks the byte offset against the layout. `Bits.take` uses
+this rule for the two words of the input slice, the position and the
+failure flag. Single-field structs, direct projections from wider
+structs and checking the `i32` and `i64` layouts of every
 instance remain open. [`Operators`](src/Operators.antt) covers selected
 wide arithmetic, bit operations, checked and elided arithmetic and casts.
 [`Slot.wide-access`](src/Slot.antt) checks 16- and 32-bit loads and stores
@@ -149,6 +177,14 @@ relates that choice to the current memory size. [`Allocate.buffered-site`](src/A
 supplies the instruction proof for `Rules.maps`. The MIR target permits
 mapping, unmapping and remapping. The emitter and checker cover only mapping.
 
+The decoder allocates 320 bytes for code lengths, then 304 and 48 `u32`
+elements for the two symbol tables. The checker verifies the complete
+260-byte body of each `core::zeros` specialization. It checks the element
+size, rounding to whole pages, the call to `usize::max` for the one-page
+minimum, the mapping instructions, the null check and the returned slice.
+`zeros-row` and `maximum-row` use the checked calls and the program's
+function lookups to supply rows for these helpers.
+
 [`Wrapper.refines`](src/Wrapper.antt) takes a checked table of the reachable
 functions. For either buffer signature it proves the wrapper resets the heap,
 passes both slices to the body and returns with the stack pointer restored.
@@ -198,5 +234,12 @@ The [compiler tests](../../tests/unproved/wasm.test.mjs) change the decoder's
 minimum length, read `stream[0]` twice, and change `% 31` to `% 30` in
 separate builds. Other tests move either payload boundary, change how the
 slice helper handles an empty range, or change the initial values of
-`Bits.pos`, `Bits.failed` or `Window.end`. Each build produces valid Wasm without the check. With
-the check enabled, the compiler rejects each change and leaves no output file.
+`Bits.pos`, `Bits.failed` or `Window.end`. Allocation tests change each
+table length, the `have_fixed` flag, page rounding, the null check and
+the comparison in `usize::max`. Block tests change the bit count, shift,
+reserved type or `||` in the error condition. They also change the reader's
+failure flag, shifts and position update, the block type comparisons,
+table reuse and argument order, error propagation and the final-block
+exit. Each build produces valid Wasm without
+the check. With the check enabled, the compiler rejects each change and
+leaves no output file.

@@ -23,7 +23,8 @@ from RattleLanguage.Options use bind
 from RattleLanguage.Syntax use
     BinaryOp, IntTy, Intrinsic, Local, Operand, Place, Rvalue, Ty, add, array, bit_and, bit_or,
     bit_xor, constant, copy, deref, div, element_of, eq, gt, i32, int, intrinsic, isize,
-    load as fetch, lt, mul, ne, rem, strict, sub, type_overflow, u16, u32, u64, u8, usize, wrapping
+    load as fetch, lt, mul, ne, rem, shl, shr, strict, sub, type_overflow, u16, u32, u64, u8, usize,
+    wrapping
 from RattleLanguage.Target use wasm_js
 from RattleLanguage.Types use Concrete, array_of, scalar
 from RattleLanguage.Value use
@@ -35,7 +36,7 @@ from RattleWasm.Execution use Transition, binary-step, running, unary-step
 from RattleWasm.Machine use little, loaded
 from RattleWasm.Numeric use
     add32, add64, and32, div32, div64, eq32, extend-s, extend-u, gt64, gtu32, lt32, lts32, mul32,
-    mul64, ne32, or32, rem32, rem64, sub32, sub64, xor32
+    mul64, ne32, or32, rem32, rem64, shl32, shr32, sub32, sub64, xor32
 from RattleWasm.Typing use is-memory, memory-exponent
 from RattleWasmOutput.Words use word
 from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
@@ -67,6 +68,7 @@ bit _ = 0
 -- A MIR operator at a type, and the opcode that computes it.
 pub data Direct : BinaryOp → Ty → ℕ → Type 0 where
   less-signed : Direct lt (int i32) 72
+  unequal-signed : Direct ne (int i32) 71
   less-unsigned : Direct lt (int u32) 73
   more-unsigned : Direct gt (int u32) 75
   more-word : Direct gt usize 75
@@ -74,6 +76,8 @@ pub data Direct : BinaryOp → Ty → ℕ → Type 0 where
   equal-word : Direct eq usize 70
   unequal-word : Direct ne usize 71
   divided-word : Direct (div strict) usize 110
+  shifted-word : Direct (shr strict) usize 118
+  left-word : Direct (shl strict) usize 116
   sum-word : Direct (add strict) usize 106
   product-word : Direct (mul strict) usize 108
   difference-word : Direct (sub strict) usize 107
@@ -98,6 +102,7 @@ pub data Direct : BinaryOp → Ty → ℕ → Type 0 where
 pub direct-plain :
     {op : BinaryOp} {ty : Ty} {opcode : ℕ} → Direct op ty opcode → gives_in (binary_mode op) ≡ gives
 direct-plain less-signed = refl
+direct-plain unequal-signed = refl
 direct-plain less-unsigned = refl
 direct-plain more-unsigned = refl
 direct-plain more-word = refl
@@ -105,6 +110,8 @@ direct-plain less-word = refl
 direct-plain equal-word = refl
 direct-plain unequal-word = refl
 direct-plain divided-word = refl
+direct-plain shifted-word = refl
+direct-plain left-word = refl
 direct-plain sum-word = refl
 direct-plain product-word = refl
 direct-plain difference-word = refl
@@ -139,6 +146,8 @@ pub direct-sound :
       × Transition (running (opcode ∷ rest) (y ∷ x ∷ s) ls) (running rest (z ∷ s) ls)
 direct-sound context a b v x y aimed less-signed typed computed left right =
     (bit v, grind, binary-step lts32 grind)
+direct-sound context a b v x y aimed unequal-signed typed computed left right =
+    (bit v, grind, binary-step ne32 grind)
 direct-sound context a b v x y aimed less-unsigned typed computed left right =
     (bit v, grind, binary-step lt32 grind)
 direct-sound context a b v x y aimed more-unsigned typed computed left right =
@@ -158,6 +167,15 @@ direct-sound context a b v x y aimed unequal-word typed computed left right =
 direct-sound context a b v x y aimed divided-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     (x / y, grind, binary-step div32 grind)
+direct-sound context a b v x y aimed shifted-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    let fits : y < 32 = grind in
+    let small : y % 32 ≡ y = omega in (x / 2 ^ y, grind, binary-step shr32 (rw small refl))
+direct-sound context a b v x y aimed left-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    let fits : y < 32 = grind in
+    let small : y % 32 ≡ y = omega in
+    ((x * 2 ^ y) % 2 ^ 32, grind, binary-step shl32 (rw small refl))
 direct-sound context a b v x y aimed sum-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     ((x + y) % 2 ^ 32, grind, binary-step add32 refl)
