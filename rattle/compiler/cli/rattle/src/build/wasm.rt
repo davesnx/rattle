@@ -926,6 +926,15 @@ fn encode<'a>(
     if exported {
         next.entries.push((parameters.len(), buffers));
     }
+    let word = memory::word(
+        &types,
+        &locals.types,
+        parameter_count,
+        function.body.clone(),
+    );
+    if let Some(memory::WordAccess::Write) = word {
+        memory::word_path(&mut out, true);
+    }
     let fits = ranges::fitting(function.body.clone(), &locals.types);
     let mut operations = 0usize;
     let mut walk = Walk::new(function.body);
@@ -1237,7 +1246,12 @@ fn encode<'a>(
     if locals.initialized.is_some() {
         return Err(String::from("function can fall through without returning"));
     }
-    out.extend_from_slice(&[0, 0x0b]);
+    if let Some(memory::WordAccess::Read) = word {
+        out = vec![0u8];
+        memory::word_path(&mut out, false);
+    } else {
+        out.extend_from_slice(&[0, 0x0b]);
+    }
     Ok(out)
 }
 

@@ -2,13 +2,245 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{Locals, Types, constant, get, integer, operand, section, trap_if, unsigned};
-use mir::{Declaration, IntTy, Intrinsic, Operand, Place, Projection, Rvalue, Term, Ty};
+use mir::{
+    BinaryOp, Body, Declaration, IntTy, Intrinsic, Mode, Operand, Place, Projection, Rvalue,
+    Statement, Term, Ty,
+};
 
 const STACK_TOP: u32 = 16 * 1024 * 1024;
 const GUARD: u32 = 64;
 const SLOT: u32 = 8;
 const HEAP_PAGE: u32 = (STACK_TOP + 2 * 32 * 1024 * 1024) / 65536;
 const MAX_PAGES: u32 = 8192;
+
+#[derive(Clone, Copy)]
+pub(super) enum WordAccess {
+    Read,
+    Write,
+}
+
+#[derive(Clone, Copy)]
+enum WordPart {
+    Offset(u64),
+    Length,
+    Base,
+    Remaining(u64),
+    Address(u64),
+    Byte(u64),
+    Prefix(u64),
+    Shifted(u64),
+    Masked(u64),
+}
+
+#[never_panics]
+pub(super) fn word(
+    types: &Types<'_>,
+    locals: &[Ty],
+    parameters: usize,
+    mut body: Body<'_>,
+) -> Option<WordAccess> {
+    use WordPart::*;
+    let (store, IntTy::U8) = types.slice(*locals.get(0)?)? else {
+        return None
+    };
+    if parameters != (if store { 3 } else { 2 })
+        || locals.get(1) != Some(&Ty::Usize)
+        || (store && locals.get(2) != Some(&Ty::Usize))
+    {
+        return None;
+    }
+    let Statement::Assign(
+        start,
+        Rvalue::Binary(
+            BinaryOp::Mul(Mode::Strict),
+            Ty::Usize,
+            Operand::Constant(Ty::Usize, 4),
+            Operand::Copy(1),
+        ),
+    ) = body.next()?
+    else {
+        return None
+    };
+    if (start as usize) < parameters {
+        return None;
+    }
+    let mut parts = vec![None; locals.len()];
+    *parts.get_mut(start as usize)? = Some(Offset(0));
+    let mut written = 0u64;
+    let mut checked_last = false;
+    while let Some(statement) = body.next() {
+        let (dst, value) = match statement {
+            Statement::Assign(dst, value) if dst as usize >= parameters => (dst, value),
+            Statement::Store(place, Operand::Copy(src))
+                if store && place.ty == Ty::Int(IntTy::U8) && place.projections.len() == 0 => {
+                let Operand::Copy(ptr) = place.pointer else {
+                    return None
+                };
+                let Address(i) = (*parts.get(ptr as usize)?)? else {
+                    return None
+                };
+                let Byte(j) = (*parts.get(src as usize)?)? else {
+                    return None
+                };
+                if i != written || j != i {
+                    return None;
+                }
+                written = written.saturating_add(1);
+                continue;
+            }
+            Statement::Return(Operand::Constant(Ty::Unit, 0)) if store && written == 4 =>
+                return Some(WordAccess::Write),
+            Statement::Return(Operand::Copy(src))
+                if !store
+                    && checked_last
+                    && matches!(parts.get(src as usize), Some(Some(Prefix(4)))) => return Some(
+                WordAccess::Read,
+            ),
+            _ => return None,
+        };
+        let part = match value {
+            Rvalue::Operand(Operand::Copy(src)) => (*parts.get(src as usize)?)?,
+            Rvalue::Extract(Operand::Copy(0), 0, 1) => Length,
+            Rvalue::Extract(Operand::Copy(0), 0, 0) => Base,
+            Rvalue::Binary(
+                BinaryOp::Add(Mode::Strict),
+                Ty::Usize,
+                Operand::Copy(a),
+                Operand::Constant(Ty::Usize, i),
+            ) if i < 4 && matches!(parts.get(a as usize), Some(Some(Offset(0)))) => Offset(i),
+            Rvalue::Binary(
+                BinaryOp::Sub(Mode::Strict),
+                Ty::Usize,
+                Operand::Copy(a),
+                Operand::Copy(b),
+            ) if matches!(parts.get(a as usize), Some(Some(Length))) => {
+                let Offset(i) = (*parts.get(b as usize)?)? else {
+                    return None
+                };
+                Remaining(i)
+            }
+            Rvalue::Binary(
+                BinaryOp::Sub(Mode::Strict),
+                Ty::Usize,
+                Operand::Copy(a),
+                Operand::Constant(Ty::Usize, 1),
+            ) => {
+                let Remaining(i) = (*parts.get(a as usize)?)? else {
+                    return None
+                };
+                checked_last = checked_last || i == 3;
+                *parts.get_mut(dst as usize)? = None;
+                continue;
+            }
+            Rvalue::AddressOf(mut place)
+                if place.ty == Ty::Int(IntTy::U8) && place.projections.len() == 1 => {
+                let Operand::Copy(ptr) = place.pointer else {
+                    return None
+                };
+                let Base = (*parts.get(ptr as usize)?)? else {
+                    return None
+                };
+                let Projection::Further(Operand::Copy(index)) = place.projections.next()? else {
+                    return None
+                };
+                let Offset(i) = (*parts.get(index as usize)?)? else {
+                    return None
+                };
+                Address(i)
+            }
+            Rvalue::Load(place)
+                if !store && place.ty == Ty::Int(IntTy::U8) && place.projections.len() == 0 => {
+                let Operand::Copy(ptr) = place.pointer else {
+                    return None
+                };
+                let Address(i) = (*parts.get(ptr as usize)?)? else {
+                    return None
+                };
+                Byte(i)
+            }
+            Rvalue::Cast(Ty::Int(IntTy::U8), Ty::Usize, Operand::Copy(src)) if !store => {
+                let Byte(i) = (*parts.get(src as usize)?)? else {
+                    return None
+                };
+                if i == 0 { Prefix(1) } else { Byte(i) }
+            }
+            Rvalue::Binary(
+                BinaryOp::Shl(Mode::Strict),
+                Ty::Usize,
+                Operand::Copy(src),
+                Operand::Constant(_, bits),
+            ) if !store => {
+                let Byte(i) = (*parts.get(src as usize)?)? else {
+                    return None
+                };
+                if bits != i.saturating_mul(8) {
+                    return None;
+                }
+                Shifted(i)
+            }
+            Rvalue::Binary(BinaryOp::BitOr, Ty::Usize, Operand::Copy(a), Operand::Copy(b))
+                if !store => {
+                let Prefix(n) = (*parts.get(a as usize)?)? else {
+                    return None
+                };
+                let Shifted(i) = (*parts.get(b as usize)?)? else {
+                    return None
+                };
+                if i != n {
+                    return None;
+                }
+                Prefix(n.saturating_add(1))
+            }
+            Rvalue::Binary(
+                BinaryOp::Shr(Mode::Strict),
+                Ty::Usize,
+                Operand::Copy(2),
+                Operand::Constant(_, bits),
+            ) if store && matches!(bits, 8 | 16 | 24) => Shifted(bits / 8),
+            Rvalue::Binary(
+                BinaryOp::BitAnd,
+                Ty::Usize,
+                Operand::Copy(src),
+                Operand::Constant(Ty::Usize, 255),
+            ) if store => {
+                if src == 2 {
+                    Masked(0)
+                } else {
+                    let Shifted(i) = (*parts.get(src as usize)?)? else {
+                        return None
+                    };
+                    Masked(i)
+                }
+            }
+            Rvalue::Cast(Ty::Usize, Ty::Int(IntTy::U8), Operand::Copy(src)) if store =>
+                match (*parts.get(src as usize)?)? {
+                    Masked(i) => Byte(i),
+                    Shifted(3) => Byte(3),
+                    _ => return None,
+                },
+            _ => return None,
+        };
+        *parts.get_mut(dst as usize)? = Some(part);
+    }
+    None
+}
+
+#[never_panics]
+pub(super) fn word_path(out: &mut Vec<u8>, store: bool) {
+    out.extend_from_slice(&[0x20, 2, 0x20, 1, 0x41, 2, 0x76]);
+    if store {
+        out.extend_from_slice(&[0x49, 0x04, 0x40]);
+    } else {
+        out.push(0x4f);
+        trap_if(out);
+    }
+    out.extend_from_slice(&[0x20, 0, 0x20, 2, 0x41, 2, 0x74, 0x6a]);
+    if store {
+        out.extend_from_slice(&[0x20, 3, 0x36, 0, 0, 0x41, 0, 0x0f, 0x0b]);
+    } else {
+        out.extend_from_slice(&[0x28, 0, 0, 0x0b]);
+    }
+}
 
 #[derive(Drop)]
 pub(super) struct Record {
