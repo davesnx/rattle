@@ -514,6 +514,54 @@ function buildWithMemory(cwd, source, names, dependencies = {}, check = []) {
     return () => new WebAssembly.Instance(module).exports;
 }
 
+test("little-endian slice words preserve partial writes and checked offsets", (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rattle-words-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const read = `pub fn unpack(buf: &[u8], i: usize) -> usize {
+    let p = 4 * i;
+    (buf[p] as usize) | ((buf[p + 1] as usize) << 8)
+        | ((buf[p + 2] as usize) << 16) | ((buf[p + 3] as usize) << 24)
+}`;
+    const write = `fn pack(buf: &mut [u8], i: usize, x: usize) {
+    let p = 4 * i;
+    buf[p] = (x & 255) as u8;
+    buf[p + 1] = ((x >> 8) & 255) as u8;
+    buf[p + 2] = ((x >> 16) & 255) as u8;
+    buf[p + 3] = (x >> 24) as u8;
+}`;
+    writeFileSync(join(cwd, "app.rt"), `#![targets("wasm-js")]
+${read}
+${write}
+${read.replace("unpack", "repeat").replace("<< 16", "<< 8")}
+${write.replace("pack", "duplicate").replace(">> 16", ">> 8")}
+pub fn put(buf: &mut [u8], i: usize, x: usize) -> usize { pack(buf, i, x); 0 }
+pub fn other(buf: &mut [u8], i: usize, x: usize) -> usize { duplicate(buf, i, x); 0 }
+`);
+    const wasm = buildWithMemory(cwd, "app.rt", ["unpack", "put", "repeat", "other"])();
+    const code = readFileSync(join(cwd, "module.wasm"));
+    assert(code.includes(Buffer.from([0x28, 0, 0, 0x0b])));
+    assert(code.includes(Buffer.from([0x36, 0, 0, 0x41, 0, 0x0f])));
+    const p = stackTop + 1;
+    const bytes = new Uint8Array(wasm.memory.buffer, p, 9);
+    const x = 0x89abcdef;
+    for (let n = 0; n < 4; n++) {
+        bytes.fill(0);
+        assert.throws(() => wasm.put(p, 4 + n, 1, x), WebAssembly.RuntimeError);
+        assert.deepEqual([...bytes], [0, 0, 0, 0, ...[239, 205, 171, 137].slice(0, n), ...Array(5 - n).fill(0)]);
+        assert.throws(() => wasm.unpack(p, 4 + n, 1), WebAssembly.RuntimeError);
+    }
+    wasm.put(p, 8, 1, x);
+    assert.equal(wasm.unpack(p, 8, 1) >>> 0, x);
+    assert.equal(wasm.repeat(p, 8, 1) >>> 0, 0x8900efef);
+    wasm.other(p, 8, 1, x);
+    assert.equal(wasm.unpack(p, 8, 1) >>> 0, 0x89cdcdef);
+    for (const i of [0x40000000, 0xffffffff]) {
+        assert.throws(() => wasm.put(p, 8, i, x), WebAssembly.RuntimeError);
+        assert.throws(() => wasm.unpack(p, 8, i), WebAssembly.RuntimeError);
+    }
+    assert.deepEqual([...bytes.slice(0, 4)], [0, 0, 0, 0]);
+});
+
 test("byte slices, fixed arrays and stack cleanup", (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "rattle-memory-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
