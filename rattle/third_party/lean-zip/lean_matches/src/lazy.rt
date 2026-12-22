@@ -53,15 +53,26 @@ fn link_fours(data: &[u8], mut at: usize, to: usize, heads: &mut [u32], links: &
 }
 
 #[inline(never)]
-fn link_threes(data: &[u8], mut at: usize, to: usize, heads: &mut [u32], links: &mut [u16])
+fn link_both(
+    data: &[u8],
+    mut at: usize,
+    to: usize,
+    heads: &mut [u32],
+    fours: &mut [u16],
+    three_heads: &mut [u32],
+    threes: &mut [u16],
+)
     requires inside { to + 2 ≤ length data.now }
-    requires sized { (types.chains-SLOTS ≤ length heads.old) × (types.chains-SLOTS ≤ length links.old) }
+    requires sized { (types.chains-SLOTS ≤ length heads.old) × (types.chains-SLOTS ≤ length fours.old) }
+    requires three { (types.chains-SLOTS ≤ length three_heads.old) × (types.chains-SLOTS ≤ length threes.old) }
 {
     'places: while at < to {
+        let value = word(data, at);
+        link(heads, fours, hash(value), at);
         link(
-            heads,
-            links,
-            ((word(data, at) & 0xff_ffff).wrapping_mul(2654435761) / 131072) as usize,
+            three_heads,
+            threes,
+            ((value & 0xff_ffff).wrapping_mul(2654435761) / 131072) as usize,
             at,
         );
         at += 1;
@@ -131,9 +142,18 @@ pub fn lazy<'a>(data: &'a [u8], effort: &Effort) -> Tokens<'a>
     'stretches: while data.len() - at > 2 {
         let stop = at + (data.len() - 2 - at).min(STRETCH);
         let ahead = stop + (data.len() - 2 - stop).min(LONGEST);
-        link_fours(data, linked, ahead, &mut heads, &mut fours);
         if effort.has_threes {
-            link_threes(data, linked, ahead, &mut three_heads, &mut threes);
+            link_both(
+                data,
+                linked,
+                ahead,
+                &mut heads,
+                &mut fours,
+                &mut three_heads,
+                &mut threes,
+            );
+        } else {
+            link_fours(data, linked, ahead, &mut heads, &mut fours);
         }
         linked = ahead;
         at = stretch(data, at, stop, effort, &fours, &threes, &mut tokens);

@@ -44,8 +44,8 @@ greedy-greedy = record {
 abbrev pub lazy-link_fours : given.lazy-link_fours-given
 lazy-link_fours = record { places = λ _. Unit {0}; places-measure = λ now. now.to - now.at }
 
-abbrev pub lazy-link_threes : given.lazy-link_threes-given
-lazy-link_threes = record { places = λ _. Unit {0}; places-measure = λ now. now.to - now.at }
+abbrev pub lazy-link_both : given.lazy-link_both-given
+lazy-link_both = record { places = λ _. Unit {0}; places-measure = λ now. now.to - now.at }
 
 abbrev pub lazy-stretch : given.lazy-stretch-given
 lazy-stretch = record {

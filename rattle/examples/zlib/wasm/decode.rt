@@ -36,18 +36,66 @@ impl<'a> Bits<'a> {
 
     fn symbol(&mut self, table: &[u32]) -> usize {
         let (mut width, mut first, mut code) = (1, SYMBOLS, 0);
-        while width <= MAX_BITS {
-            code = (code << 1) | self.take(1);
-            let count = table[width] as usize;
-            if code < count {
-                return table[first + code] as usize;
+        let mut at = self.pos >> 3;
+        let mut skip = self.pos & 7;
+        if table.len() >= SYMBOLS + 256 && at + 1 < self.input.len() {
+            let pair = self.input[at] as usize | (self.input[at + 1] as usize) << 8;
+            let entry = table[SYMBOLS + ((pair >> skip) & 255)] as usize >> 16;
+            if entry != 0 {
+                self.pos += entry >> 9;
+                return entry & 511;
             }
-            first += count;
-            code -= count;
-            width += 1;
+        }
+        while width <= MAX_BITS && at < self.input.len() {
+            let byte = self.input[at] as usize;
+            while skip < 8 && width <= MAX_BITS {
+                code = (code << 1) | ((byte >> skip) & 1);
+                let count = table[width] as usize;
+                if code < count {
+                    self.pos += width;
+                    return table[first + code] as usize & 511;
+                }
+                first += count;
+                code -= count;
+                width += 1;
+                skip += 1;
+            }
+            skip = 0;
+            at += 1;
         }
         self.failed = true;
         0
+    }
+}
+
+fn prefixes(table: &mut [u32]) {
+    let mut i = SYMBOLS;
+    while i < SYMBOLS + 256 {
+        table[i] &= 511;
+        i += 1;
+    }
+    let mut next = SYMBOLS;
+    let mut width = 1;
+    let mut code = 0;
+    while width <= 8 {
+        let end = next + table[width] as usize;
+        while next < end {
+            let entry = ((width as u32) << 9 | (table[next] & 511)) << 16;
+            let mut reversed = 0;
+            let mut bit = 0;
+            while bit < width {
+                reversed = (reversed << 1) | ((code >> bit) & 1);
+                bit += 1;
+            }
+            while reversed < 256 {
+                table[SYMBOLS + reversed] |= entry;
+                reversed += 1 << width;
+            }
+            code += 1;
+            next += 1;
+        }
+        code <<= 1;
+        width += 1;
     }
 }
 
@@ -73,6 +121,9 @@ fn build(table: &mut [u32], lengths: &[u8], allow_single: bool, allow_empty: boo
         }
         free -= count;
         width += 1;
+    }
+    if table.len() >= SYMBOLS + 256 {
+        prefixes(table);
     }
     free == 0
         || (allow_single && next == SYMBOLS + 1 && table[1] == 1)
