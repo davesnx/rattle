@@ -39,10 +39,10 @@ from RattleWasmOutput.Host use Bytewise, Hosts, hosts-keep, hosts-passed, passed
 from RattleWasmOutput.Linking use Table, links, passed-at
 from RattleWasmOutput.Operators use Aimed, more-word, subtracted-word
 from RattleWasmOutput.Rules use
-    Emits, Reaches, assigns, calls, checks, computes, conds, copied, counted, done,
-    function-returns, here, join, literally, moves, narrows, no-gets, none-passed, none-pushed,
-    one-get, one-passed, one-pushed, pairs, picks, puts, returns, sets, then as step,
-    through-pointer, total, worded
+    CallSite, Emits, MapSites, Reaches, assigns, calls, checks, computes, conds, constructs, copied,
+    counted, done, function-returns, here, join, literally, monomorphic, moves, narrows, no-gets,
+    no-sets, none-passed, none-pushed, one-get, one-passed, one-pushed, picks, place-one, puts,
+    returns, scalars, sets, then as step, through-pointer, total, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words, words
 from native.Decide use ℕ_discrete
@@ -207,22 +207,24 @@ poke-function slice view len = record {
 abbrev layout : List ℕ
 layout = [ 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 
-poke-emits : (slice view : Ty) (len : FunctionId)
-    → Emits
-        (Linked len)
+poke-emits : {maps : MapSites} (context : Running) (slice view : Ty) (len : FunctionId)
+    → Emits 1
+        (CallSite context (Linked len), maps)
         ⊥
         (Unit {0})
         ⊥ layout 20 []
         (poke-function slice view len).body
         poke-code []
-poke-emits slice view len = sets (picks omega (byte omega)) (byte omega) refl omega (
-    sets (picks omega (byte omega)) (byte omega) refl omega (
-      pairs (copied refl (one-get (byte omega) no-gets))
-        (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) refl omega
+poke-emits ctx slice view len = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+    sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      constructs {width = 2} (scalars omega)
+        (one-pushed (copied refl (one-get (byte omega) no-gets))
+          (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
+        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
         (calls
           (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
             none-pushed)
-          (byte omega) (byte omega) refl omega (refl, refl, refl)
+          (byte omega) (place-one no-sets (byte omega)) refl omega (monomorphic ctx)
           (computes more-word (copied refl (one-get (byte omega) no-gets))
             (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
             (conds (copied refl (one-get (byte omega) no-gets)) taken-typed otherwise-typed
@@ -233,8 +235,8 @@ poke-emits slice view len = sets (picks omega (byte omega)) (byte omega) refl om
                 (byte omega) refl omega
                 (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
                   omega
-                  (sets (picks omega (byte omega)) (byte omega) refl omega (
-                    sets (picks omega (byte omega)) (byte omega) refl omega (
+                  (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                    sets (picks omega omega (byte omega)) (byte omega) refl omega (
                       checks {ls' = [ [], [ i32 ] ]} subtracted-word
                         (copied refl (one-get (byte omega) no-gets))
                         (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
@@ -255,13 +257,15 @@ poke-emits slice view len = sets (picks omega (byte omega)) (byte omega) refl om
                                 (byte omega) refl omega done)))))))))
               (assigns (literally (positive omega omega λ last. absurd omega)) (byte omega) refl
                 omega done)
-              (returns (copied refl (one-get (byte omega) no-gets))))))))
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))))))
 
 table :
     (program : Program) (platform : Platform) (view : Ty) (len : FunctionId) (p n : ℕ)
     (built : program.declarations.target ≡ wasm_js)
     → program.functions len ≡ some (len-function view)
-    → Table program platform built
+    → Table program
+        (platform, 0)
+        built
         (Linked len)
         (Hosts p n)
         ⊥
@@ -272,15 +276,16 @@ table :
         ⊥
         (λ may. absurd may)
         λ may. absurd may
-table program platform view len p n built has id position sizes link = (len-function view, binary,
-    len-entry, [], [ 1 ], ap program.functions link.0 ∙ has, refl,
-    subst (λ x. Callee poke-module x binary len-entry) (sym link.1) (callee refl refl refl), refl,
-    omega (ap total link.2),
-    subst
-      (λ s.
-        Emits (Linked len) ⊥ (Unit {0}) ⊥ (s ++ [ 1 ]) (total s + length (zeros len-locals)) []
-          (len-function view).body len-code [])
-      (sym link.2) (len-emits view len))
+table program platform view len p n built has id position sizes width link = (len-function view,
+    binary, len-entry, [], [ 1 ], ap program.functions link.0 ∙ has,
+    subst (λ x. Callee poke-module x binary len-entry) (sym link.1) (callee refl refl refl),
+    sym link.4, omega (ap total link.2),
+    λ context _.
+      subst
+        (λ s.
+          Emits 1 (CallSite context (Linked len), _) ⊥ (Unit {0}) ⊥ (s ++ [ 1 ])
+            (total s + length (zeros len-locals)) [] (len-function view).body len-code [])
+        (sym link.2) (len-emits view))
 
 abbrev outside : Context
 outside =
@@ -489,7 +494,7 @@ Refines bytes =
         → p ≤ pages st.memory * 65536
         → n ≤ pages st.memory * 65536 - p
         → Bytewise st
-        → Ends program platform steps (passed-buffer st p n)
+        → Ends program (platform, 0) steps (passed-buffer st p n)
             (run_function context (poke-function slice view len) [ given, number ]) mem' v
         → (st' : Store) × (k budget : ℕ) × (word v ≡ some k)
           × Invocation poke-module name [ p, n, x ] budget st [ k ] st'
@@ -500,15 +505,15 @@ refines = (poke-decodes, poke-valid,
     λ program platform context slice view len st given number v p n x steps mem' built aimed has is
         holds above small within fits bytewise run.
       let landed =
-        function-returns program platform context aimed {m = poke-module} (Hosts p n) ⊥
+        function-returns program (platform, 0) context aimed {m = poke-module} (Hosts p n) ⊥
           (λ may. absurd may) (Unit {0}) (λ _. hosts-keep p n) ⊥ (λ may. absurd may)
           (λ may. absurd may) {ls = p ∷ n ∷ x ∷ zeros poke-locals}
           {cs = [ frame 1 [ 11 ] [] [ p, n, x ] [] ]} {st = st} (poke-function slice view len)
           [ given, number ] v (Linked len) steps
-          (links program platform built (Linked len) (Hosts p n) ⊥ (λ may. absurd may) (Unit {0})
-            (λ _. hosts-keep p n) ⊥ (λ may. absurd may) (λ may. absurd may)
+          (links program (platform, 0) built (Linked len) (Hosts p n) ⊥ (λ may. absurd may)
+            (Unit {0}) (λ _. hosts-keep p n) ⊥ (λ may. absurd may) (λ may. absurd may)
             (table program platform view len p n built has) steps)
-          omega (poke-emits slice view len)
+          omega (poke-emits context slice view len)
           (passed-at
             (one-passed is refl refl (one-passed (word-words number x holds) refl refl none-passed))
             [ 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1 ] (zeros poke-locals))

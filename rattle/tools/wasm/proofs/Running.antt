@@ -25,6 +25,7 @@ from Rattle.wasm.crate.needs use
     execute-impl-Frame-pop64-returns-goal, execute-impl-Frame-enter-returns-goal,
     impl-Module-a-export-returns-in-Function-goal, impl-Module-a-signature-returns-in_err-get-goal,
     impl-Module-a-signature-returns-goal, impl-Module-a-locals-returns-in_err-get-goal,
+    impl-Module-a-definition-returns-goal,
         impl-Module-a-export-loop-export-preserved-goal,
     execute-impl-Module-a-instantiate-loop-global-init-goal,
     execute-impl-Module-a-instantiate-loop-global-preserved-goal,
@@ -40,7 +41,7 @@ from Rattle.wasm.specs use
                 copy-decoded, fill-decoded, grow-decoded,
     i32-decoded, i64-decoded, if-decoded, index-decoded, index-op, load, loop-decoded,
     memory-decoded, plain-decoded, size-decoded, store, Entered, FrameMatch, Matches, Start, Typed,
-        signature, Stopped, Fitted, traps, option-bits, global-of, limits,
+        signature, code-of, Stopped, Fitted, traps, option-bits, global-of, limits,
     no-ops, store-of, Ops, Pairwise, code-match, export-of, more-pairs, no-pairs, ops, scalar,
         value-bits
 from Rattle.wasm.types use InvalidState, Else, Exit, Br, End, Return, Call, execute-Label, Repeat,
@@ -121,6 +122,19 @@ option-split (some x) = inr (x, refl)
 pub impl-Module-a-locals-returns-in_err-get {𝓁} : impl-Module-a-locals-returns-in_err-get-goal {𝓁}
 impl-Module-a-locals-returns-in_err-get known =
     none-past _ _ (rw (known.in_err-get.is, known.deref.ensures.value) at known.get.ensures.value)
+
+pub impl-Module-a-definition-returns {𝓁} : impl-Module-a-definition-returns-goal {𝓁}
+impl-Module-a-definition-returns known typed =
+    let m = known.args.self.now in
+    let i = known.args.index in
+    let b = known.in_ok-body.field-0.now in
+    let s = known.in_ok-get.field-0.now in
+    let body = (rw (known.in_ok-body.is, known.deref.ensures.value) at known.get-body.ensures.value).1 in
+    let sig = (rw (known.in_ok-get.is, known.deref-2.ensures.value) at known.get.ensures.value).1 in
+    let code = get-map (code-of m.types) m.bodies i b body in
+    callee {t = b.ty} (rw (← typed) (get-map (λ x. x.ty) m.bodies i b body))
+      (get-map signature m.types b.ty s sig)
+      (rw known.as_slice.ensures.value (rw sig at code))
 
 pub impl-Module-a-signature-returns-in_err-get {𝓁} :
     impl-Module-a-signature-returns-in_err-get-goal {𝓁}
@@ -217,7 +231,7 @@ pairwise-at {i = suc i} (more-pairs _ rest) found got = pairwise-at {i = i} rest
 pub code-ops : {types : List Signature} {functions : List ℕ} {globals : List Global-Type}
     {limits : Option Limits} {b : Body} {c : Code}
     → CodeMatch types functions globals limits b c → Ops c.code (ops b.code) []
-code-ops (code-match _ _ walked _ _ _) = walked
+code-ops (code-match _ _ walked _ _ _ _) = walked
 
 pub callee-code : {m : Model} {i : ℕ} {s : ModelSignature} {c : Code}
     → Callee m i s c → get_elem? m.codes i ≡ some c
@@ -257,7 +271,7 @@ pub code-facts : {types : List Signature} {functions : List ℕ} {globals : List
     → CodeMatch types functions globals limits b c
     → (declared : List ValueType) × (s : Signature) × get_elem? types b.ty ≡ some s
       × (b.locals ≡ s.parameters ++ declared) × (c.locals ≡ map scalar declared)
-code-facts (code-match {declared = declared} {s = s} typed locals _ _ _ _) =
+code-facts (code-match {declared = declared} {s = s} typed locals _ _ _ _ _) =
     (declared, s, typed, locals, refl)
 
 pub some-below : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x
@@ -476,7 +490,7 @@ pub code-jumps : {types : List Signature} {functions : List ℕ} {globals : List
     {limits : Option Limits} {b : Body} {c : Code}
     → CodeMatch types functions globals limits b c
     → (ctx : Context) × Jumps ctx c.code b.code b.jumps 0
-code-jumps (code-match _ _ _ _ _ jumps) = (_, jumps)
+code-jumps (code-match _ _ _ _ _ jumps _) = (_, jumps)
 
 pub if-skip : {c : Context} {start : List ℕ} {code : List Op} {index : ℕ} {ty : Option ValueType}
     {j : Jump}
@@ -3662,7 +3676,7 @@ store-shape (index-decoded {byte = byte} {index = at} found _) =
 pub jumps-length : {types : List Signature} {functions : List ℕ} {globals : List Global-Type}
     {limits : Option Limits} {b : Body} {c : Code}
     → CodeMatch types functions globals limits b c → length b.jumps ≡ length b.code
-jumps-length (code-match _ _ _ _ sized _) = sized
+jumps-length (code-match _ _ _ _ sized _ _) = sized
 
 exponent-le : (a b c d : Bool) → 2 ^ cond a 2 (cond b 3 (cond c 0 (cond d 1 2))) ≤ 8
 exponent-le true _ _ _ = omega

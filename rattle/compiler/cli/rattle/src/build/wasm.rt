@@ -5,6 +5,9 @@
 
 mod memory;
 mod ranges;
+mod layouts;
+
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 use base::ItemId;
 use cli::arguments::Arguments;
@@ -18,6 +21,7 @@ use mir::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use types::{ItemKind, LangItem};
+use wasm_output::{Argument, FieldPart};
 
 #[derive(Drop)]
 pub struct Source {
@@ -76,13 +80,6 @@ fn exported(sources: &[&Source], name: &str) -> Result<ItemId, String> {
     found.ok_or_else(|| format!("error: no public root function named `{name}` for Wasm export"))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Argument {
-    Type(Ty),
-    Const(u64),
-    Impl(ItemId),
-}
-
 type Instance = (ItemId, Vec<Argument>);
 
 #[derive(Drop)]
@@ -90,6 +87,7 @@ struct Reachable {
     numbers: HashMap<Instance, usize>,
     order: Vec<Instance>,
     entries: Vec<(usize, Vec<(usize, bool)>)>,
+    layouts: Option<Vec<(Vec<usize>, usize, usize, Vec<(u32, u32, FieldPart, u32)>)>>,
     memory: bool,
     heap: bool,
 }
@@ -107,12 +105,27 @@ impl Reachable {
     }
 }
 
+#[unconfined]
+pub fn write(sources: &[&Source], arguments: &Arguments<'_>) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    let (bytes, layouts) = emit(sources, arguments)?;
+    if let Some(check) = layouts {
+        layouts::check(check, arguments)?;
+    }
+    write_checked(arguments, &bytes)
+}
+
 #[never_panics]
 #[unconfined]
-pub fn write(sources: &[&Source], arguments: &Arguments<'_>) -> Result<(), String> {
-    let bytes = emit(sources, &arguments.wasm_exports)?;
-    if let Err(error) = disk::write(arguments.output, &bytes).and_then(|()| super::note_unproved())
-    {
+fn write_checked(arguments: &Arguments<'_>, bytes: &[u8]) -> Result<(), String> {
+    if let Err(error) = disk::write(arguments.output, bytes).and_then(|()| {
+        if arguments.wasm_check == Some("codec") {
+            disk::note("checked the codec against MIR; --unproved skips source proofs")
+        } else {
+            super::note_unproved()
+        }
+    }) {
         disk::remove_old(arguments.output)?;
         return Err(error);
     }
@@ -120,7 +133,12 @@ pub fn write(sources: &[&Source], arguments: &Arguments<'_>) -> Result<(), Strin
 }
 
 #[never_panics]
-fn emit(sources: &[&Source], names: &[&str]) -> Result<Vec<u8>, String> {
+fn emit(
+    sources: &[&Source],
+    args: &Arguments<'_>,
+) -> Result<(Vec<u8>, Option<antt::Module>), String> {
+    let names = &args.wasm_exports;
+    let check = args.wasm_check;
     let mut functions: HashMap<ItemId, &Named<PackedFunction>> = HashMap::new();
     let mut declarations = HashMap::new();
     let mut forbidden = HashSet::new();
@@ -150,15 +168,23 @@ fn emit(sources: &[&Source], names: &[&str]) -> Result<Vec<u8>, String> {
         numbers: HashMap::new(),
         order: Vec::new(),
         entries: Vec::new(),
+        layouts: check.map(|_| Vec::new()),
         memory: false,
         heap: false,
     };
+    let (mut decode, mut level, mut encode_index) = (None, None, None);
     for &name in names {
         let id = (exported(sources, name)?, Vec::new());
         if next.numbers.contains_key(&id) {
             return Err(format!("error: duplicate Wasm export `{name}`"));
         }
-        next.include(id);
+        let index = next.include(id);
+        match name {
+            "decompress" => decode = Some(index),
+            "compress_level" => level = Some(index),
+            "compress" => encode_index = Some(index),
+            _ => {}
+        }
     }
 
     let (mut signatures, mut indices, mut code) = (Vec::new(), Vec::new(), Vec::new());
@@ -220,7 +246,134 @@ fn emit(sources: &[&Source], names: &[&str]) -> Result<Vec<u8>, String> {
         exports,
     )?;
     section(&mut module, 10, index, code)?;
-    Ok(module)
+    let mut evidence = None;
+    if let Some(name) = check {
+        let root = exported(sources, "compress_bound")?;
+        let buffers = match (decode, level, encode_index) {
+            (Some(a), Some(b), Some(c)) => Some((a, b, c)),
+            _ => None,
+        };
+        evidence = check_bound(
+            &module,
+            root,
+            &functions,
+            &next,
+            buffers,
+            if name == "codec" {
+                Some((&declarations, args.limits.max_type_depth()))
+            } else {
+                None
+            },
+        )
+        .ok_or_else(|| format!("error: Wasm checker rejected `{name}` against its MIR"))?;
+    }
+    Ok((module, evidence))
+}
+
+#[never_panics]
+fn check_bound(
+    bytes: &[u8],
+    root: ItemId,
+    functions: &HashMap<ItemId, &Named<PackedFunction>>,
+    reachable: &Reachable,
+    buffers: Option<(usize, usize, usize)>,
+    types: Option<(&HashMap<ItemId, &PackedDeclaration>, u32)>,
+) -> Option<Option<antt::Module>> {
+    let entry = functions.get(&root)?.item();
+    let Statement::Call(_, FunctionRef::Function(inner, _), _) = entry.get().body.next()? else {
+        return None;
+    };
+    let mut table = Vec::new();
+    let buffers = if let Some((decode, level, encode)) = buffers {
+        let (decoder, _) = reachable.order.get(decode)?;
+        let mut body = functions.get(decoder)?.item().get().body;
+        let len = loop {
+            match body.next()? {
+                Statement::WithStorage(_, _, nested) => body = nested,
+                Statement::Call(_, FunctionRef::Function(id, _), _) => break id,
+                _ => return None,
+            }
+        };
+        let narrow = reachable
+            .numbers
+            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U8))]))?;
+        let wide = reachable
+            .numbers
+            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U32))]))?;
+        let mut has_copy = false;
+        let layouts = reachable.layouts.as_ref()?;
+        for (index, (id, args)) in reachable.order.iter().enumerate() {
+            let source = functions.get(id)?.item();
+            let (locals, parameters, width, members) = layouts.get(index)?;
+            let (sizes, _) = locals.split_at_checked(*parameters)?;
+            let mut coverage = wasm_output::Coverage::Body;
+            if let Some(
+                Statement::Assign(2 | 3, Rvalue::Binary(_, _, Operand::Copy(0), Operand::Copy(1))),
+            ) = source.get().body.next()
+            {
+                coverage = wasm_output::Coverage::Arithmetic;
+            }
+            for statement in mir::AllStatements::new(source.get().body) {
+                if let Statement::Assign(_, Rvalue::Intrinsic(Intrinsic::MapPages, _)) = statement {
+                    coverage = wasm_output::Coverage::Allocation;
+                }
+                if let Statement::Bulk(_, BulkOp::CopyBytes, _) = statement {
+                    if has_copy {
+                        return None;
+                    }
+                    has_copy = true;
+                    coverage = wasm_output::Coverage::SliceCopy;
+                }
+            }
+            table.push(wasm_output::Instance {
+                id: *id,
+                arguments: args,
+                source,
+                sizes,
+                width: *width,
+                locals,
+                members: if matches!(coverage, wasm_output::Coverage::Body) {
+                    members
+                } else {
+                    &[]
+                },
+                coverage,
+            });
+        }
+        if !has_copy {
+            return None;
+        }
+        Some(wasm_output::Buffers {
+            decode,
+            level,
+            encode,
+            decoder: *decoder,
+            encoder_level: reachable.order.get(level)?.0,
+            encoder: reachable.order.get(encode)?.0,
+            length: functions.get(&len)?.item(),
+            narrow: *narrow,
+            wide: *wide,
+            table: &table,
+        })
+    } else {
+        None
+    };
+    wasm_output::check_bound(
+        bytes,
+        root,
+        entry,
+        inner,
+        functions.get(&inner)?.item(),
+        buffers,
+    )?;
+    if let Some((declarations, depth)) = types {
+        if table.is_empty() {
+            return None;
+        }
+        Some(Some(layouts::evidence(&table, declarations, depth)))
+    } else {
+        Some(None)
+    }
 }
 
 #[never_panics]
@@ -537,6 +690,54 @@ impl<'a> Switch<'a> {
 }
 
 #[never_panics]
+fn has_record(members: &[(u32, u32, FieldPart, u32)], root: u32) -> bool {
+    for (id, _, part, _) in members {
+        if *id == root && matches!(*part, FieldPart::Record | FieldPart::Order) {
+            return true;
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn field_part(place: &mut mir::Place<'_>) -> Option<FieldPart> {
+    match place.projections.next() {
+        None => Some(FieldPart::Scalar),
+        Some(mir::Projection::Field(0, 0)) => Some(FieldPart::Pointer),
+        Some(mir::Projection::Field(0, 1)) => Some(FieldPart::Length),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn word_member(types: &Types<'_>, mut place: mir::Place<'_>) -> Option<(u32, u32, FieldPart, u32)> {
+    let Ty::Term(root) = place.ty else {
+        return None
+    };
+    let mir::Projection::Field(0, index) = place.projections.next()? else {
+        return None
+    };
+    let record = memory::record(types, types.resolve(place.ty))?;
+    let (offset, words) = record.fields.get(index as usize)?;
+    let (part, at) = match (field_part(&mut place)?, words.as_slice()) {
+        (FieldPart::Scalar, [Ty::Int(IntTy::U32) | Ty::Usize]) => (FieldPart::Scalar, *offset),
+        (FieldPart::Scalar, [Ty::Bool]) => (FieldPart::Flag, *offset),
+        (FieldPart::Scalar, [Ty::NonNull]) => (FieldPart::Address, *offset),
+        (FieldPart::Scalar, [Ty::NonNull, Ty::Usize]) => (FieldPart::Slice, *offset),
+        (FieldPart::Pointer, [Ty::NonNull, Ty::Usize]) => (FieldPart::Pointer, *offset),
+        (FieldPart::Length, [Ty::NonNull, Ty::Usize]) => (
+            FieldPart::Length,
+            offset.saturating_add(4),
+        ),
+        _ => return None,
+    };
+    if place.projections.len() != 0 || at >= 64 {
+        return None;
+    }
+    Some((root, index, part, at))
+}
+
+#[never_panics]
 fn encode<'a>(
     function: Function<'a>,
     arguments: Vec<Argument>,
@@ -606,6 +807,7 @@ fn encode<'a>(
         }
     }
     bytes(signatures, &returns)?;
+    let parameter_count = indices.len();
     let mut initialized = vec![true; indices.len()];
     let mut variables = Vec::new();
     for ty in function.variables {
@@ -622,6 +824,80 @@ fn encode<'a>(
         } else {
             indices.push(None);
         }
+    }
+    if let Some(layouts) = &mut next.layouts {
+        let mut sizes = Vec::new();
+        for slots in &indices {
+            sizes.push(match slots {
+                Some((start, end)) => end.saturating_sub(*start),
+                None => 0,
+            });
+        }
+        let mut members = Vec::new();
+        for statement in mir::AllStatements::new(function.body.clone()) {
+            if let Statement::WithStorage(_, Ty::Term(root), _) = statement {
+                if types.byte_array(Ty::Term(root)) == Some(19) {
+                    members.push((root, 0, FieldPart::Order, 19));
+                    continue;
+                }
+                if let Some(record) = memory::record(&types, types.resolve(Ty::Term(root))) {
+                    let mut size = 0u32;
+                    let mut last = 4u32;
+                    let mut packed = true;
+                    let mut displaced = false;
+                    for (offset, words) in &record.fields {
+                        if displaced {
+                            packed = packed
+                                && offset.checked_add(4) == Some(size)
+                                && matches!(words.as_slice(), [Ty::Usize]);
+                            size = size.saturating_add(4);
+                            last = 0;
+                            displaced = false;
+                            continue;
+                        }
+                        if last == 4
+                            && *offset == size.saturating_add(4)
+                            && matches!(words.as_slice(), [Ty::Bool])
+                        {
+                            displaced = true;
+                            size = size.saturating_add(4);
+                            continue;
+                        }
+                        packed = packed && *offset == size && last == 4;
+                        match words.as_slice() {
+                            [Ty::NonNull, Ty::Usize] => size = size.saturating_add(8),
+                            [Ty::NonNull | Ty::Usize | Ty::Int(IntTy::U32)] => size =
+                                size.saturating_add(4),
+                            [Ty::Bool] => {
+                                size = size.saturating_add(4);
+                                last = 1;
+                            }
+                            _ => packed = false,
+                        }
+                    }
+                    if packed && !displaced && size > 0 && size <= 56 {
+                        members.push((root, last, FieldPart::Record, size));
+                    }
+                }
+            }
+            if let Statement::Assign(_, Rvalue::Load(place)) = &statement {
+                if let Ty::Term(root) = place.ty {
+                    if place.projections.len() == 0 && has_record(&members, root) {
+                        members.push((root, 0, FieldPart::Tokens, 0));
+                    }
+                }
+            }
+            if let Statement::Assign(_, Rvalue::Load(place))
+            | Statement::Store(place, _) = statement
+            {
+                if let Some(member) = word_member(&types, place) {
+                    if !members.contains(&member) {
+                        members.push(member);
+                    }
+                }
+            }
+        }
+        layouts.push((sizes, parameter_count, returns.len(), members));
     }
     let selector = parameters.len().saturating_add(variables.len());
     let scratch = selector.saturating_add(1);

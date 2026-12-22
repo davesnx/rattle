@@ -1,0 +1,179 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, enter
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use FunctionId, i32, int as integer, u32
+from RattleLanguage.Target use wasm_js
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee, Value, int
+from RattleMemory.Memory use Memory
+from RattleWasm.Machine use Invocation, Store, pages
+from RattleWasm.Module use Module
+from RattleWasmOutput.CompressBound use Refines, name as bound-name
+from RattleWasmOutput.Host use Bytewise
+from RattleWasmOutput.Rules use stack-pointer
+from RattleWasmOutput.Runs use Ends, stack-top
+from RattleWasmOutput.Stack use Buffered, Disjoint, Within, buffers
+from RattleWasmOutput.Words use word
+from RattleWasmOutput.Wrapper use
+    Port, Rows, arguments, compress, compress-level, decompress, heap, refines, values, widths,
+    with-helpers
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst, ◌≡◌
+
+abbrev pub Idle : List ℕ → Type 0
+Idle memory =
+    Bytewise (heap 1280 memory)
+    × (length memory ≡ pages memory * 65536)
+    × (pages memory ≤ 8192)
+    × (stack-top ≤ length memory)
+
+restored : (memory : List ℕ) (p n q k : ℕ) (st : Store) (mem : Memory)
+    → Idle memory
+    → Buffered (heap 1280 memory) p n q k st mem
+    → stack-pointer st ≡ some stack-top
+    → (cursor : ℕ) × (st ≡ heap cursor st.memory)
+      × Idle st.memory
+      × (length memory ≤ length st.memory)
+restored memory p n q k st mem idle good sp =
+    let globals : st.globals ≡ [ stack-top, good.0 ] = grind (good.3.0, sp) in
+    let exact : length st.memory ≡ pages st.memory * 65536 = elim good.6.1 [
+      | inl old ↦ omega (old, idle.1)
+      | inr grew ↦ omega grew
+    ] in
+    let limit : pages st.memory ≤ 8192 = elim good.6.1 [
+      | inl old ↦ omega (old, idle.2)
+      | inr grew ↦ omega (grew, good.2)
+    ] in
+    (good.0, λ i. record { globals = globals i; memory = st.memory },
+      (good.3.3, exact, limit, good.3.2), good.6.0)
+
+pub data Codec : Type 0 where
+  decode : Codec
+  encode-level : Codec
+  encode : Codec
+
+abbrev name : Codec → List ℕ
+name decode = decompress
+name encode-level = compress-level
+name encode = compress
+
+abbrev level : Codec → Bool
+level decode = false
+level encode-level = true
+level encode = false
+
+pub data Request : Type 0 where
+  measure : ℕ → Value → Request
+  process : Codec → ℕ → ℕ → ℕ → ℕ → ℕ → Value → Memory → Request
+
+abbrev pub Related : List ℕ → Request → ℕ → List ℕ → Type 0
+Related memory (measure x v) cursor after = (cursor ≡ 1280) × (memory ≡ after)
+Related memory (process c p n q k x v mem) cursor after =
+    Buffered (heap 1280 memory) p n q k (heap cursor after) mem
+
+abbrev invoked : Module → Store → Store → List ℕ → List ℕ → Value → Type 0
+invoked m before after export args v =
+    (answer budget : ℕ) × (word v ≡ some answer)
+    × Invocation m export args budget before [ answer ] after
+
+abbrev pub Called : Module → Store → Request → Store → Type 0
+Called m before (measure x v) after = invoked m before after bound-name [ x ] v
+Called m before (process c p n q k x v mem) after =
+    invoked m before after (name c) (arguments (level c) p n q k x) v
+
+abbrev pub Trace : Module → ℕ → List ℕ → List Request → Type 0
+Trace m cursor memory [] = Idle memory
+Trace m cursor memory (r ∷ rs) =
+    (next : ℕ) × (after : List ℕ) × Called m (heap cursor memory) r (heap next after)
+    × Related memory r next after
+    × Idle after
+    × (length memory ≤ length after)
+    × Trace m next after rs
+
+abbrev root : FunctionId → Callee
+root id = record { id = id; generic_args = [] }
+
+mod _ (program : Program) (bound : FunctionId) (id : Codec → FunctionId) (a b : Concrete) where
+  abbrev pub Returns : List ℕ → Request → Type 1
+  Returns memory (measure x v) =
+      (x < 4294967296)
+      × (steps : ℕ) × (mem : Memory) × Ends program (wasm_js, 0) steps []
+          (enter program (call (root bound) [ int u32 (pos x) ] (scalar (integer u32)))) mem v
+  Returns memory (process c p n q k x v mem) =
+      let initial = heap 1280 memory in
+      Within initial p n
+      × Within initial q k
+      × Disjoint p n q k
+      × (x < 4294967296)
+      × (steps : ℕ) × Ends program (wasm_js, pages memory) steps (buffers initial p n q k)
+          (enter program
+            (call (root (id c)) (values (level c) a b p n q k x) (scalar (integer i32))))
+          mem v
+
+  abbrev pub Runs : List ℕ → List Request → Type 1
+  Runs memory [] = Unit {1}
+  Runs memory (r ∷ rs) =
+      Returns memory r
+      × ((cursor : ℕ) (after : List ℕ)
+          → Related memory r cursor after
+          → Idle after
+          → length memory ≤ length after
+          → Runs after rs)
+
+  mod _ (m : Module) (built : program.declarations.target ≡ wasm_js) (body : Codec → ℕ)
+      (linked : Callee → ℕ → List ℕ → ℕ → Type 0) where
+    abbrev pub Verified : Type 1
+    Verified =
+        Refines program bound m
+        × ((c : Codec) → Port m (name c) (level c) (body c))
+        × ((c : Codec) → linked (root (id c)) (body c) (widths (level c)) 1)
+        × ((memory : List ℕ) (p n q k : ℕ)
+            → Idle memory
+            → Rows m program wasm_js built linked memory p n q k)
+
+    one :
+        Verified
+        → (cursor : ℕ) (memory : List ℕ) (r : Request) → Idle memory
+        → Returns memory r
+        → (next : ℕ) × (after : List ℕ) × Called m (heap cursor memory) r (heap next after)
+          × Related memory r next after
+          × Idle after
+          × (length memory ≤ length after)
+    one verified cursor memory (measure x v) idle ran =
+        let ok : ltb x 4294967296 ≡ true = grind ran.0 in
+        let result =
+          verified.0 (int u32 (pos x)) v x cursor ran.1 memory [] ran.2 built (simp ok) ran.3 in
+        (1280, memory, result, (refl, refl), idle, omega)
+    one verified cursor memory (process c p n q k x v mem) idle ran =
+        let result =
+          refines m program wasm_js built linked memory p n q k (name c) (level c) (body c) cursor x
+            ran.4 (root (id c)) a b mem v (verified.1 c) (verified.2 c)
+            (with-helpers m program wasm_js built linked memory p n q k
+              (verified.3 memory p n q k idle))
+            idle.0 idle.1 idle.2 ran.0 ran.1 ran.2 ran.3 ran.5 in
+        let end = restored memory p n q k result.0 mem idle result.5 result.6 in
+        (end.0, result.0.memory,
+          subst (Called m (heap cursor memory) (process c p n q k x v mem)) end.1
+            (result.1, result.2, result.3, result.4),
+          subst (λ st. Buffered (heap 1280 memory) p n q k st mem) end.1 result.5, end.2, end.3)
+
+    pub sequence :
+        Verified
+        → (cursor : ℕ) (memory : List ℕ) (requests : List Request) → Idle memory
+        → Runs memory requests
+        → Trace m cursor memory requests
+    sequence verified cursor memory [] idle runs = idle
+    sequence verified cursor memory (r ∷ rs) idle runs =
+        let result = one verified cursor memory r idle runs.0 in
+        (result.0, result.1, result.2, result.3, result.4, result.5,
+          sequence verified result.0 result.1 rs result.4
+            (runs.1 result.0 result.1 result.3 result.4 result.5))

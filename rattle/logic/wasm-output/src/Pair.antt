@@ -25,7 +25,7 @@ from RattleWasm.Typing use
 from RattleWasmOutput.Linking use passed-at
 from RattleWasmOutput.Operators use Aimed, Checked, added-signed, subtracted-signed
 from RattleWasmOutput.Rules use
-    Emits, checks, copied, counted, ended, function-lands, no-gets, none-passed, one-get,
+    Emits, Sites, checks, copied, counted, ended, function-lands, no-gets, none-passed, one-get,
     one-passed, returns
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words
@@ -149,13 +149,14 @@ pair-function op = record {
   body = assign 2 (compute op (int int32) (copy 0) (copy 1)) ⨾ return (copy 2) ⨾ skip;
 }
 
-emits : {op : BinaryOp} {opcode : ℕ} {wide : ℕ → ℕ} {f : ℕ → ℕ → ℕ}
+emits : {sites : Sites} {op : BinaryOp} {opcode : ℕ} {wide : ℕ → ℕ} {f : ℕ → ℕ → ℕ}
     → Checked op (int int32) opcode 172 wide f
-    → Emits (λ _ _ _. ⊥) ⊥ ⊥ ⊥ [ 1, 1, 1 ] 13 [] (pair-function op).body (checked opcode) []
+    → Emits 1 sites ⊥ ⊥ ⊥ [ 1, 1, 1 ] 13 [] (pair-function op).body (checked opcode) []
 emits rule =
     checks rule (copied refl (one-get (byte omega) no-gets))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
-      (byte omega) refl omega omega omega (returns (copied refl (one-get (byte omega) no-gets)))
+      (byte omega) refl omega omega omega
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 -- Whatever the MIR function returns for two arguments, calling the export with their words
 -- returns the result's word. Runs that fault on overflow are not covered.
@@ -166,7 +167,7 @@ Behaves name op =
     → Aimed context
     → word a ≡ some x
     → word b ≡ some y
-    → Ends program platform steps mem (run_function context (pair-function op) [ a, b ]) mem' v
+    → Ends program (platform, 0) steps mem (run_function context (pair-function op) [ a, b ]) mem' v
     → (n budget : ℕ) × (word v ≡ some n)
       × Invocation pair-module name [ x, y ] budget empty [ n ] empty
 
@@ -181,10 +182,10 @@ pub refines : Refines pair-export
 refines = (pair-decodes, pair-valid,
     λ program platform context a b v x y steps mem mem' aimed first second run.
       let lands =
-        function-lands program platform context aimed {m = pair-module} (λ st _. st ≡ empty) ⊥
+        function-lands program (platform, 0) context aimed {m = pair-module} (λ st _. st ≡ empty) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           {ls = x ∷ y ∷ zeros declared-locals} {st = empty} (pair-function (add strict)) [ a, b ] v
-          (λ _ _ _. ⊥) (λ limit id index sizes link. absurd link) (emits added-signed)
+          (λ _ _ _ _. ⊥) (λ limit id index sizes width link. absurd link) (emits added-signed)
           (passed-at
             (one-passed (word-words a x first) refl refl
               (one-passed (word-words b y second) refl refl none-passed))
@@ -194,10 +195,10 @@ refines = (pair-decodes, pair-valid,
       (lands.1, path.0, lands.2, invocation here (callee refl refl refl) refl path.1),
     λ program platform context a b v x y steps mem mem' aimed first second run.
       let lands =
-        function-lands program platform context aimed {m = pair-module} (λ st _. st ≡ empty) ⊥
+        function-lands program (platform, 0) context aimed {m = pair-module} (λ st _. st ≡ empty) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           {ls = x ∷ y ∷ zeros declared-locals} {st = empty} (pair-function (sub strict)) [ a, b ] v
-          (λ _ _ _. ⊥) (λ limit id index sizes link. absurd link) (emits subtracted-signed)
+          (λ _ _ _ _. ⊥) (λ limit id index sizes width link. absurd link) (emits subtracted-signed)
           (passed-at
             (one-passed (word-words a x first) refl refl
               (one-passed (word-words b y second) refl refl none-passed))

@@ -1,0 +1,533 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context as Running
+from RattleLanguage.MemoryOp use map_pages
+from RattleLanguage.Syntax use assign, copy, intrinsic, map_pages as mapping, skip, ◌⨾◌
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Pointer
+from RattleMemory.Memory use Memory, perform_memory
+from RattleMemory.Result use done
+from RattleWasm.Binary use Signed32, Unsigned, byte, more, negative, positive
+from RattleWasm.Execution use binary-step, discard, get-local, literal, tee-local, unary-step
+from RattleWasm.Machine use
+    Config, Frame, Label, Step, Store, active, block, branch, branch-if, end, exit, frame,
+    global-get, global-set, if-skipped, if-taken, memory-fill, memory-grow, memory-refuse,
+    memory-size, pages, plain, stay
+from RattleWasm.Module use Limits, Module
+from RattleWasm.Numeric use add32, eq32, eqz32, gtu32, i32, shl32, shr32, sub32
+from RattleWasm.Typing use
+    Context, Expression, Labels, binary-op, br, br-if, const, discard as pop, end as stop, get,
+    global-get as read-global, global-set as write-global, if-then, memory-fill as fill,
+    memory-grow as grow-by, memory-size as size-of, next, tee, unary-op
+from RattleWasmOutput.Rules use
+    Agree, Emits, Maps, Reaches, done as emitted, here, join, mapped-value, maps, ones, set-other,
+    set-same, spared, stack-pointer, then, total
+from RattleWasmOutput.Runs use Platform, Request, heap-end
+from RattleWasmOutput.Stack use
+    Allocation, Buffered, Stacked, allocated, buffered-map, choose-map, enlarged, extend, growth,
+    mapped-answer, mapped-store, refused, rejected, reuse, stacked-map
+from RattleWasmOutput.Words use word
+from native.Bool use eqb
+from native.Decide use dec_le
+from native.List use get_elem?, length, length-set, set
+from std.Bool use cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Index : List ℕ → ℕ → Type 0
+Index bytes slot = (tail : List ℕ) → Unsigned 5 (bytes ++ tail) slot tail
+
+abbrev pub Size : ℕ → Module → List ℕ → ℕ → List ℕ → Type 0
+Size arity m operand n ls =
+    (rest stack : List ℕ) (labels : List Label) (cs : List Frame) (st : Store)
+    → Step m (active (frame arity (operand ++ rest) stack ls labels) cs st)
+        (active (frame arity rest (n ∷ stack) ls labels) cs st)
+
+abbrev pub address : Option ℕ → ℕ
+address none = 0
+address (some p) = p
+
+abbrev finish : List ℕ → List ℕ → List ℕ → List ℕ
+finish op idx tail =
+    [ 26, 35, 1, 65, 16, 116, 35, 1, 65, 16, 116, 65, 0 ]
+    ++ (op ++ (252 ∷ 11 ∷ 0 ∷ 32 ∷ (idx ++ (36 ∷ 1 ∷ 11 ∷ tail))))
+
+abbrev failing : List ℕ → List ℕ
+failing rest = 65 ∷ 0 ∷ 12 ∷ 2 ∷ 11 ∷ 11 ∷ rest
+
+abbrev attempt : List ℕ → List ℕ → List ℕ
+attempt idx rest = 32 ∷ (idx ++ (63 ∷ 0 ∷ 107 ∷ 64 ∷ 0 ∷ 65 ∷ 127 ∷ 70 ∷ 4 ∷ 64 ∷ failing rest))
+
+abbrev ensure : List ℕ → List ℕ → List ℕ
+ensure idx rest = 32 ∷ (idx ++ (63 ∷ 0 ∷ 75 ∷ 4 ∷ 64 ∷ attempt idx rest))
+
+abbrev compute : List ℕ → List ℕ → List ℕ → List ℕ
+compute op idx rest =
+    op
+    ++ ([ 65, 255, 255, 3, 106, 65, 16, 118, 35, 1, 106, 34 ]
+        ++ (idx ++ (65 ∷ 128 ∷ 192 ∷ 0 ∷ 75 ∷ 13 ∷ 0 ∷ rest)))
+
+abbrev guard : List ℕ → List ℕ → List ℕ
+guard op rest = op ++ (65 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 2 ∷ 75 ∷ 13 ∷ 0 ∷ rest)
+
+abbrev body : List ℕ → List ℕ → List ℕ
+body op rest = 65 ∷ 0 ∷ (op ++ (69 ∷ 13 ∷ 0 ∷ guard op rest))
+
+abbrev pub code : List ℕ → List ℕ → List ℕ → List ℕ
+code op idx tail = 2 ∷ 127 ∷ body op (compute op idx (ensure idx (finish op idx tail)))
+
+small : {n : ℕ} {rest : List ℕ} → n < 64 → Signed32 5 (n ∷ rest) n rest
+small h = positive omega h λ e. absurd omega
+
+pub padding : {rest : List ℕ} → Signed32 5 (255 ∷ 255 ∷ 3 ∷ rest) 65535 rest
+padding = more omega omega omega (more omega omega omega (positive omega omega λ e. omega))
+
+limit : {rest : List ℕ} → Signed32 5 (128 ∷ 192 ∷ 0 ∷ rest) 8192 rest
+limit = more omega omega omega (more omega omega omega (positive omega omega λ e. omega))
+
+maximum : {rest : List ℕ} → Signed32 5 (128 ∷ 128 ∷ 128 ∷ 128 ∷ 2 ∷ rest) 536870912 rest
+maximum = more omega omega omega (
+    more omega omega omega
+      (more omega omega omega (more omega omega omega (positive omega omega λ e. omega))))
+
+abbrev at : ℕ → List Frame → List Label → List ℕ → List ℕ → List ℕ → Store → Config
+at arity cs labels bytes stack ls st = active (frame arity bytes stack ls labels) cs st
+
+mod _ {m : Module} (arity : ℕ) (cs : List Frame) (labels : List Label) (op idx tail : List ℕ)
+    (cursor n slot : ℕ) (ls : List ℕ) (st : Store) (position : Index idx slot)
+    (room : slot < length ls) (base : get_elem? st.globals 1 ≡ some cursor)
+    (inside : 1 < length st.globals) (bound : cursor ≤ 8192) where
+  abbrev after : ℕ
+  after = heap-end cursor n
+
+  abbrev changed : List ℕ
+  changed = set ls slot after
+
+  abbrev outer : List Label
+  outer = exit 1 tail 0 ∷ labels
+
+  abbrev rest : List ℕ
+  rest = finish op idx tail
+
+  abbrev expanded : ℕ → Store
+  expanded d = record st { memory = enlarged st.memory d }
+
+  clear : (d : ℕ)
+      → Size arity m op n changed
+      → after ≤ pages st.memory + d
+      → Reaches m (at arity cs outer rest [ 0 ] changed (expanded d)) (
+          at arity cs labels tail
+            [ cursor * 65536 ]
+            changed
+            (allocated st (cursor * 65536) n after d))
+  clear d push fits =
+      let a = cursor * 65536 in
+      let filled : a + n ≤ length (enlarged st.memory d) = omega ((growth st.memory d).0, fits) in
+      then (plain discard) (
+        then (global-get (byte omega) base) (
+          then (plain (literal (small omega))) (
+            then (plain (binary-step {z = a} shl32 (grind bound))) (
+              then (global-get (byte omega) base) (
+                then (plain (literal (small omega))) (
+                  then (plain (binary-step {z = a} shl32 (grind bound))) (
+                    then (plain (literal (small omega))) (
+                      then (push _ [ 0, a, a ] outer cs (expanded d)) (
+                        then (memory-fill (byte omega) (byte omega) filled) (
+                          then (plain (get-local (position _) (set-same ls slot after room)))
+                            (then (global-set (byte omega) inside) (then end here))))))))))))
+
+  abbrev check : List ℕ
+  check = ensure idx rest
+
+  abbrev put : List ℕ
+  put = compute op idx check
+
+  abbrev pressure : List Label
+  pressure = exit 0 rest 1 ∷ outer
+
+  abbrev grow : List ℕ
+  grow = 0 ∷ 65 ∷ 127 ∷ 70 ∷ 4 ∷ 64 ∷ failing rest
+
+  abbrev start : Config
+  start = at arity cs outer check [ 0 ] changed st
+
+  abbrev waiting : Config
+  waiting = at arity cs pressure (64 ∷ grow) [ after - pages st.memory, 0 ] changed st
+
+  shortfall : {c : Context} {types : Labels}
+      → Expression c ([] ∷ types) 11 (attempt idx rest) [] [] rest
+      → pages st.memory < after
+      → after ≤ 8192
+      → Reaches m start waiting
+  shortfall typed short capped =
+      let read = set-same ls slot after room in
+      then (plain (get-local (position _) read)) (
+        then (memory-size (byte omega)) (
+          then (plain (binary-step {z = 1} gtu32 (grind short))) (
+            then (if-taken typed omega) (
+              then (plain (get-local (position _) read)) (
+                then (memory-size (byte omega)) (
+                  then
+                    (plain
+                      (binary-step {z = after - pages st.memory} sub32 (grind (short, capped))))
+                    here))))))
+
+  refuse : {c : Context} {types : Labels}
+      → Expression c ([] ∷ types) 11 (failing rest) [] [] (11 ∷ rest)
+      → Reaches m waiting (at arity cs labels tail [ 0 ] changed st)
+  refuse typed = then (memory-refuse (byte omega)) (
+      then (plain (literal (negative omega omega omega λ e. omega))) (
+        then (plain (binary-step {z = 1} eq32 refl)) (
+          then (if-taken typed omega)
+            (then (plain (literal (small omega))) (then (branch (byte omega) refl) here)))))
+
+  grown : {c : Context} {types : Labels} {l : Limits}
+      → Expression c ([] ∷ types) 11 (failing rest) [] [] (11 ∷ rest)
+      → m.memory ≡ some l
+      → l.maximum ≡ 8192
+      → pages st.memory < after
+      → after ≤ 8192
+      → (d : ℕ) → d ≡ after - pages st.memory
+      → Reaches m waiting (at arity cs outer rest [ 0 ] changed (expanded d))
+  grown typed memory max short capped zero same = absurd omega
+  grown typed memory max short capped (suc d) same =
+      let got : Reaches m (at arity cs pressure (64 ∷ grow) [ suc d, 0 ] changed st)
+          (at arity cs outer rest [ 0 ] changed (expanded (suc d))) =
+        then (memory-grow (byte omega) memory (omega (same, short, capped, max))) (
+          then (plain (literal (negative omega omega omega λ e. omega))) (
+            then (plain (binary-step {z = 0} eq32 (grind (short, capped))))
+              (then (if-skipped typed) (then end here)))) in
+      subst
+        (λ x.
+          Reaches m (at arity cs pressure (64 ∷ grow) [ x, 0 ] changed st)
+            (at arity cs outer rest [ 0 ] changed (expanded (suc d))))
+        same got
+
+  enough : {c : Context} {types : Labels}
+      → Expression c ([] ∷ types) 11 (attempt idx rest) [] [] rest
+      → after ≤ pages st.memory
+      → Reaches m start (at arity cs outer rest [ 0 ] changed st)
+  enough typed fits = then (plain (get-local (position _) (set-same ls slot after room))) (
+      then (memory-size (byte omega))
+        (then (plain (binary-step {z = 0} gtu32 (grind fits))) (then (if-skipped typed) here)))
+
+  abbrev first : Config
+  first = at arity cs outer (body op put) [] ls st
+
+  abbrev second : Config
+  second = at arity cs outer (guard op put) [ 0 ] ls st
+
+  abbrev third : Config
+  third = at arity cs outer put [ 0 ] ls st
+
+  abbrev last : Config
+  last = at arity cs outer (65 ∷ 128 ∷ 192 ∷ 0 ∷ 75 ∷ 13 ∷ 0 ∷ check) [ after, 0 ] changed st
+
+  test : (flag : ℕ)
+      → Size arity m op n ls
+      → cond (eqb n 0) 1 0 ≡ flag
+      → Reaches m first (at arity cs outer (13 ∷ 0 ∷ guard op put) [ flag, 0 ] ls st)
+  test flag push e = then (plain (literal (small omega))) (
+      then (push _ [ 0 ] outer cs st) (
+        subst
+          (λ x.
+            Reaches m (at arity cs outer (69 ∷ 13 ∷ 0 ∷ guard op put) [ n, 0 ] ls st)
+              (at arity cs outer (13 ∷ 0 ∷ guard op put) [ x, 0 ] ls st))
+          e (then (plain (unary-step eqz32)) here)))
+
+  nonzero : Size arity m op n ls → 0 < n → Reaches m first second
+  nonzero push pos = join (test 0 push (grind pos)) (then (stay (byte omega)) here)
+
+  size-ok : Size arity m op n ls → n ≤ 536870912 → Reaches m second third
+  size-ok push fits = then (push _ [ 0 ] outer cs st) (
+      then (plain (literal maximum))
+        (then (plain (binary-step {z = 0} gtu32 (grind fits))) (then (stay (byte omega)) here)))
+
+  rounded : Size arity m op n ls → n ≤ 536870912 → Reaches m third last
+  rounded push fits = then (push _ [ 0 ] outer cs st) (
+      then (plain (literal padding)) (
+        then (plain (binary-step {z = n + 65535} add32 (grind fits))) (
+          then (plain (literal (small omega))) (
+            then (plain (binary-step {z = (n + 65535) / 65536} shr32 refl)) (
+              then (global-get (byte omega) base) (
+                then (plain (binary-step {z = after} add32 (grind (fits, bound))))
+                  (then (plain (tee-local (position _) room)) here)))))))
+
+  allowed : Size arity m op n ls → Request cursor n → Reaches m first start
+  allowed push good = join (nonzero push good.0) (
+      join (size-ok push good.1) (
+        join (rounded push good.1) (
+          then (plain (literal limit)) (
+            then (plain (binary-step {z = 0} gtu32 (grind good.2)))
+              (then (stay (byte omega)) here)))))
+
+  abbrev Result : Option ℕ → ℕ → ℕ → Type 0
+  Result choice final delta =
+      (out : List ℕ) × ((out ≡ ls) ⊎ (out ≡ changed))
+      × Reaches m first
+          (at arity cs labels tail [ address choice ] out (mapped-store st n choice final delta))
+
+  invalid : Size arity m op n ls → (Request cursor n → ⊥) → Result none cursor 0
+  invalid push bad = decide (dec_le 1 n) (dec_le n 536870912)
+    where
+      decide : Dec (1 ≤ n) → Dec (n ≤ 536870912) → Result none cursor 0
+      decide (no empty) _ = (ls, inl refl,
+          join (test 1 push (grind empty)) (then (branch-if (byte omega) refl omega) here))
+      decide (yes pos) (no large) = (ls, inl refl,
+          join (nonzero push pos) (
+            then (push _ [ 0 ] outer cs st) (
+              then (plain (literal maximum)) (
+                then (plain (binary-step {z = 1} gtu32 (grind large)))
+                  (then (branch-if (byte omega) refl omega) here)))))
+      decide (yes pos) (yes fits) =
+          let big : after ≤ 8192 → ⊥ = λ h. bad (pos, fits, h) in
+          (changed, inr refl,
+            join (nonzero push pos) (
+              join (size-ok push fits) (
+                join (rounded push fits) (
+                  then (plain (literal limit)) (
+                    then (plain (binary-step {z = 1} gtu32 (grind big)))
+                      (then (branch-if (byte omega) refl omega) here))))))
+
+  mod _ {c : Context} {types : Labels} {l : Limits}
+      (typed : Expression c ([] ∷ [ i32 ] ∷ types) 11 (attempt idx rest) [] [] rest)
+      (inner : Expression c ([] ∷ [] ∷ [ i32 ] ∷ types) 11 (failing rest) [] [] (11 ∷ rest))
+      (memory : m.memory ≡ some l) (max : l.maximum ≡ 8192) (push : Size arity m op n ls)
+      (again : Size arity m op n changed) where
+    choose : (choice : Option ℕ) (final delta : ℕ)
+        → Allocation cursor n (pages st.memory) choice final delta
+        → Result choice final delta
+    choose _ _ _ (rejected bad) = invalid push bad
+    choose _ _ _ (refused good short) = (changed, inr refl,
+        join (allowed push good) (join (shortfall typed short good.2) (refuse inner)))
+    choose _ _ _ (reuse good fits) = (changed, inr refl,
+        join (allowed push good) (join (enough typed fits) (clear 0 again omega)))
+    choose _ _ _ (extend good short) =
+        let d = after - pages st.memory in
+        (changed, inr refl,
+          join (allowed push good) (
+            join (shortfall typed short good.2)
+              (join (grown inner memory max short good.2 d refl) (clear d again omega))))
+
+    pub executes :
+        Expression c ([ i32 ] ∷ types) 11 (body op put) [] [ i32 ] tail
+        → (choice : Option ℕ) (final delta : ℕ)
+        → Allocation cursor n (pages st.memory) choice final delta
+        → (out : List ℕ) × ((out ≡ ls) ⊎ (out ≡ changed))
+          × Reaches m (at arity cs labels (code op idx tail) [] ls st) (
+              at arity cs labels tail [ address choice ] out (mapped-store st n choice final delta))
+    executes whole choice final delta plan =
+        let run = choose choice final delta plan in
+        (run.0, run.1, then (block {ty = some i32} whole) run.2)
+
+preserves : (st : Store) (size after delta : ℕ) (choice : Option ℕ)
+    → stack-pointer (mapped-store st size choice after delta) ≡ stack-pointer st
+preserves st size after delta none = refl
+preserves st size after delta (some a) = set-other st.globals 1 0 after λ e. omega
+
+result-word : (mem : Memory) (cursor size : ℕ) (choice : Option ℕ) (current final delta : ℕ)
+    → cursor ≤ 8192
+    → Allocation cursor size current choice final delta
+    → word (mapped-value (mapped-answer mem choice)) ≡ some (address choice)
+result-word mem cursor size _ current _ _ bound (rejected bad) = refl
+result-word mem cursor size _ current _ _ bound (refused ok short) = refl
+result-word mem cursor size _ current _ _ bound (reuse ok fits) = grind bound
+result-word mem cursor size _ current _ _ bound (extend ok short) = grind bound
+
+mod _ {c : Context} {types : Labels} (idx tail : List ℕ) (slot : ℕ) (index : Index idx slot)
+    (local : get_elem? c.locals slot ≡ some i32) (memory : c.memory ≡ true)
+    (global : get_elem? c.globals 1 ≡ some (record { mutable = true; scalar = i32 })) where
+  abbrev result : Labels
+  result = [ i32 ] ∷ types
+
+  inner-typed :
+      (rest : List ℕ) → Expression c ([] ∷ [] ∷ result) 11 (failing rest) [] [] (11 ∷ rest)
+  inner-typed rest =
+      next (const (small omega)) (br {ty = [ i32 ]} {before = []} (byte omega) refl stop)
+
+  growth-typed : (rest : List ℕ) → Expression c ([] ∷ result) 11 (attempt idx rest) [] [] rest
+  growth-typed rest = next (get (index _) local) (
+      next (size-of memory (byte omega)) (
+        next (binary-op sub32) (
+          next (grow-by memory (byte omega)) (
+            next (const (negative omega omega omega λ e. omega))
+              (next (binary-op eq32) (if-then (inner-typed rest) stop))))))
+
+  mod _ (source : List ℕ) (i : ℕ) (input : Index source i)
+      (has : get_elem? c.locals i ≡ some i32) where
+    abbrev op : List ℕ
+    op = 32 ∷ source
+
+    abbrev closing : List ℕ
+    closing = finish op idx tail
+
+    clear-typed : Expression c result 11 closing [ i32 ] [ i32 ] tail
+    clear-typed = next pop (
+        next (read-global (byte omega) global) (
+          next (const (small omega)) (
+            next (binary-op shl32) (
+              next (read-global (byte omega) global) (
+                next (const (small omega)) (
+                  next (binary-op shl32) (
+                    next (const (small omega)) (
+                      next (get (input _) has) (
+                        next (fill memory (byte omega) (byte omega)) (
+                          next (get (index _) local)
+                            (next (write-global (byte omega) global refl) stop)))))))))))
+
+    ensure-typed : Expression c result 11 (ensure idx closing) [ i32 ] [ i32 ] tail
+    ensure-typed = next (get (index _) local) (
+        next (size-of memory (byte omega))
+          (next (binary-op gtu32) (if-then (growth-typed closing) clear-typed)))
+
+    compute-typed :
+        Expression c result 11 (compute op idx (ensure idx closing)) [ i32 ] [ i32 ] tail
+    compute-typed = next (get (input _) has) (
+        next (const padding) (
+          next (binary-op add32) (
+            next (const (small omega)) (
+              next (binary-op shr32) (
+                next (read-global (byte omega) global) (
+                  next (binary-op add32) (
+                    next (tee (index _) local) (
+                      next (const limit)
+                        (next (binary-op gtu32) (br-if (byte omega) refl ensure-typed))))))))))
+
+    whole-typed :
+        Expression c result 11 (body op (compute op idx (ensure idx closing))) [] [ i32 ] tail
+    whole-typed = next (const (small omega)) (
+        next (get (input _) has) (
+          next (unary-op eqz32) (
+            br-if (byte omega) refl (
+              next (get (input _) has) (
+                next (const maximum)
+                  (next (binary-op gtu32) (br-if (byte omega) refl compute-typed)))))))
+
+    pub implements-map :
+        {m : Module} {l : Limits} (arity : ℕ) (cs : List Frame) (labels : List Label)
+        (platform : Target) (st : Store) (mem mem' : Memory) (ls : List ℕ) (cursor n : ℕ)
+        (choice : Option ℕ) (final delta : ℕ) (answer : Option Pointer)
+        → m.memory ≡ some l
+        → l.maximum ≡ 8192
+        → slot < length ls
+        → (slot ≡ i → ⊥)
+        → get_elem? ls i ≡ some n
+        → 1280 ≤ cursor
+        → cursor ≤ 8192
+        → Allocation cursor n (pages st.memory) choice final delta
+        → Stacked [ cursor ] st mem
+        → perform_memory platform (map_pages n) choice mem ≡ done (answer, mem')
+        → (out : List ℕ) × ((out ≡ ls) ⊎ (out ≡ set ls slot (heap-end cursor n)))
+          × (answer ≡ mapped-answer mem choice)
+          × (cursor ≤ final)
+          × (final ≤ 8192)
+          × Stacked [ final ] (mapped-store st n choice final delta) mem'
+          × Reaches m (at arity cs labels (code op idx tail) [] ls st) (
+              at arity cs labels tail [ address choice ] out (mapped-store st n choice final delta))
+    implements-map {m} arity cs labels platform st mem mem' ls cursor n choice final delta answer
+          stored max room distinct found floor bound decision good did =
+        let matches =
+          stacked-map platform st mem mem' cursor n choice final delta answer floor bound decision
+            good did in
+        let pushed : (locals : List ℕ) → get_elem? locals i ≡ some n → Size arity m op n locals =
+          λ locals e rest stack labs frames store. plain (get-local (input rest) e) in
+        let still = set-other ls slot i (heap-end cursor n) distinct in
+        let ran =
+          executes {m = m} arity cs labels op idx tail cursor n slot ls st index room
+            (rw good.0 refl) (rw good.0 omega) bound (growth-typed closing) (inner-typed closing)
+            stored max (pushed ls found) (pushed _ (cc (still, found))) whole-typed choice final
+            delta decision in
+        (ran.0, ran.1, matches.0, matches.1, matches.2, matches.3, ran.2)
+
+    pub buffered-site :
+        {m : Module} {l : Limits} (platform : Target) (initial : Store) (p n q k : ℕ) (lay : List ℕ)
+        (count : ℕ)
+        → length initial.memory ≡ pages initial.memory * 65536
+        → m.memory ≡ some l
+        → l.maximum ≡ 8192
+        → slot < count
+        → total lay ≤ slot
+        → i < slot
+        → Maps m
+            (platform, pages initial.memory)
+            (Buffered initial p n q k)
+            lay count i
+            (code op idx tail)
+            tail
+    buffered-site {m} platform initial p n q k lay count exact stored max room above below arity cs
+          labels st mem mid locals ls size choice answer good fits agree found matches did =
+        let plan = choose-map initial p n q k st mem size choice good matches in
+        let ran =
+          implements-map {m = m} arity cs labels platform st mem mid ls good.0 size choice plan.0
+            plan.1 answer stored max (omega (room, fits)) (λ e. omega below) found good.1 good.2
+            plan.2 good.3 did in
+        let changed = heap-end good.0 size in
+        let kept : (length ran.0 ≡ count) × Agree lay locals ran.0 = elim ran.1 [
+          | inl same ↦
+              subst (λ out. (length out ≡ count) × Agree lay locals out) (sym same) (fits, agree)
+          | inr same ↦
+              subst (λ out. (length out ≡ count) × Agree lay locals out) (sym same)
+                (length-set ls slot changed ∙ fits, spared slot changed agree above)
+        ] in
+        let safe =
+          buffered-map initial p n q k platform st mem mid size choice plan.0 plan.1 answer good
+            exact plan.2 did in
+        let result =
+          result-word mem good.0 size choice (pages st.memory) plan.0 plan.1 good.2 plan.2 in
+        (ran.0, mapped-store st size choice plan.0 plan.1, address choice, kept.0, kept.1, safe,
+          preserves st size plan.0 plan.1 choice, rw ran.2 result, ran.6)
+
+abbrev context : Context
+context = record {
+  functions = [];
+  locals = [ i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32,
+      i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 ];
+  results = [ i32 ];
+  globals = [ record { mutable = true; scalar = i32 }, record { mutable = true; scalar = i32 } ];
+  memory = true;
+}
+
+abbrev pub Ready : Module → Platform → Store → Type 0
+Ready m platform initial =
+    (l : Limits) × (m.memory ≡ some l)
+    × (l.maximum ≡ 8192)
+    × (platform.1 ≡ pages initial.memory)
+    × (length initial.memory ≡ pages initial.memory * 65536)
+
+pub codec-map :
+    {m : Module} {platform : Platform} {initial : Store} {p n q k : ℕ} {lay : List ℕ} {count : ℕ}
+    {tail : List ℕ}
+    → Ready m platform initial
+    → 26 < count
+    → total lay ≤ 26
+    → Maps m platform (Buffered initial p n q k) lay count 6 (code [ 32, 6 ] [ 26 ] tail) tail
+codec-map {m} {platform} {initial} {p} {n} {q} {k} {lay} {count} {tail} ready room above =
+    let same : platform ≡ (platform.0, pages initial.memory) = cc ready.3 in
+    rw same (
+      buffered-site {c = context} {types = []} [ 26 ] tail 26 (λ rest. byte omega) refl refl refl
+        [ 6 ] 6 (λ rest. byte omega) refl {m = m} platform.0 initial p n q k lay count ready.4
+        ready.1 ready.2 room above omega)
+
+pub codec-site :
+    {m : Module} {l : Limits} {ctx : Running} (platform : Target) (initial : Store) (p n q k : ℕ)
+    → length initial.memory ≡ pages initial.memory * 65536
+    → m.memory ≡ some l
+    → l.maximum ≡ 8192
+    → Emits 1
+        (λ _ _ _ _. ⊥, (Maps m (platform, pages initial.memory) (Buffered initial p n q k), ctx))
+        ⊥ ⊥ ⊥
+        (ones 26)
+        27 []
+        (assign 7 (intrinsic mapping [ copy 6 ]) ⨾ skip)
+        (code [ 32, 6 ] [ 26 ] [ 33, 7 ])
+        []
+codec-site {m} platform initial p n q k exact stored max =
+    maps
+      (codec-map {m = m} {platform = (platform, pages initial.memory)} {initial = initial} {p = p}
+        {n = n} {q = q} {k = k} {lay = ones 26} {count = 27} {tail = [ 33, 7 ]}
+        (_, stored, max, refl, exact) omega omega)
+      refl (byte omega) refl omega emitted

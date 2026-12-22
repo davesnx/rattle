@@ -6,30 +6,35 @@ from RattleDenotation.Context use Context as Running
 from RattleDenotation.Denotation use run_function
 from RattleDenotation.Program use Program
 from RattleLanguage.Syntax use
-    Function, Statement, Ty, assign, binary, constant, copy, i32 as int32, int, lt, operand, return,
-    skip, ◌⨾◌
+    BinaryOp, Body as Mir, Function, Statement, Ty, abort, arm, assign, binary, bulk, constant,
+    copy, copy_bytes, exit, extract, i32 as int32, int, lt, ne, operand, otherwise as fallback,
+    return, skip, switch, unit, unreachable, user_abort, usize, ◌⨾◌
 from RattleLanguage.Target use Target as Platform
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 from RattleWasm.Binary use byte, positive
 from RattleWasm.Execution use Locals, copies, declared, group, none-left, zeros
-from RattleWasm.Machine use Invocation, Store, callee, here, invocation
+from RattleWasm.Machine use Callee, Invocation, Store, callee, here, invocation
 from RattleWasm.Module use
-    Decodes, FunctionType, Module, Valid, code-entry, context, decodes, done, function,
+    Code, Decodes, FunctionType, Module, Valid, code-entry, context, decodes, done, function,
     function-export, function-type, index, item, resolved-none, resolved-one, section, typed-none,
     typed-one, value-type, vector
-from RattleWasm.Numeric use Scalar, lts32
+from RattleWasm.Numeric use Scalar, eq32, lts32, or32
 from RattleWasm.Typing use
-    Body, Context, Expression, Signature, binary-op, const, end, get, i32, i64, if-else, leave,
-    next as then, set, trap
-from RattleWasmOutput.Linking use passed-at
-from RattleWasmOutput.Operators use Aimed, less-signed
+    Body, Context, Expression, Signature, binary-op, br, const, end, get, i32, i64, if-else,
+    if-then, leave, memory-copy, next as then, set, trap
+from RattleWasmOutput.Linking use Leaf, passed-at
+from RattleWasmOutput.Operators use Aimed, Direct, less-signed, unequal-word
 from RattleWasmOutput.Rules use
-    Emits, assigns, computes, conds, copied, counted, done, ended, function-lands, no-gets,
-    none-passed, one-get, one-passed, returns, signed
+    Among, Case, Emits, Sites, aborts, assigns, computes, conds, copied, copies as transfer,
+    counted, default-arm, done, ended, exits, first-key, found, function-lands, guarded-copy,
+    later-case, next-key, no-gets, no-keys, no-projections, none-passed, nothing, one-get,
+    one-passed, passes, picks, prepare, returns, sets, signed, switches, test-arm, this, through,
+    transfer as finish-copy, unrestricted, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words
 from native.Decide use dec_lt, ℕ_discrete
+from native.List use length
 from std.Bool use Bool, false, true
 from std.List use List, List-discrete, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -144,17 +149,17 @@ clamp-function bound low = record {
       ⨾ skip;
 }
 
-emits : (bound low : ℕ)
+emits : {sites : Sites} (bound low : ℕ)
     → bound < 64
     → low < 64
-    → Emits (λ _ _ _. ⊥) ⊥ ⊥ ⊥ [ 1, 1, 1 ] 13 [] (clamp-function bound low).body (code bound low) []
+    → Emits 1 sites ⊥ ⊥ ⊥ [ 1, 1, 1 ] 13 [] (clamp-function bound low).body (code bound low) []
 emits bound low near small =
     computes less-signed (copied refl (one-get (byte omega) no-gets))
       (signed (positive omega near λ last. absurd omega)) (byte omega) refl omega
       (conds (copied refl (one-get (byte omega) no-gets)) (taken low small) skipped
         (assigns (signed (positive omega small λ last. absurd omega)) (byte omega) refl omega done)
         (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
-        (returns (copied refl (one-get (byte omega) no-gets))))
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 -- Whatever the MIR function returns for an argument, calling the export with the argument's
 -- word returns the result's word.
@@ -166,7 +171,7 @@ Refines bytes bound low =
           (x steps : ℕ) (mem mem' : Memory)
         → Aimed context
         → word argument ≡ some x
-        → Ends program platform steps mem
+        → Ends program (platform, 0) steps mem
             (run_function context (clamp-function bound low) [ argument ]) mem' v
         → (n budget : ℕ) × (word v ≡ some n)
           × Invocation (clamp-module bound low) name [ x ] budget empty [ n ] empty)
@@ -175,11 +180,11 @@ pub refines : (bound low : ℕ) → bound < 64 → low < 64 → Refines (clamp-e
 refines bound low near small = (clamp-decodes bound low, clamp-valid bound low near small,
     λ program platform context argument v x steps mem mem' aimed is run.
       let lands =
-        function-lands program platform context aimed {m = clamp-module bound low}
+        function-lands program (platform, 0) context aimed {m = clamp-module bound low}
           (λ st _. st ≡ empty) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may)
           (λ may. absurd may) {ls = x ∷ zeros declared-locals} {st = empty}
-          (clamp-function bound low) [ argument ] v (λ _ _ _. ⊥)
-          (λ limit id index sizes link. absurd link) (emits bound low near small)
+          (clamp-function bound low) [ argument ] v (λ _ _ _ _. ⊥)
+          (λ limit id index sizes width link. absurd link) (emits bound low near small)
           (passed-at (one-passed (word-words argument x is) refl refl none-passed) [ 1, 1 ]
             (zeros declared-locals))
           refl run in
@@ -221,3 +226,235 @@ pub verdicts :
     ≡ [ true, false, false, false ]
 unfolding check List-discrete ℕ_discrete dec_lt
 verdicts = refl
+
+abbrev arm-body : Mir
+arm-body = exit 0 ⨾ skip
+
+abbrev fallback-body : Mir
+fallback-body = bulk 3 copy_bytes [ copy 1, copy 2, constant usize 4 ] ⨾ skip
+
+abbrev selection : Mir
+selection = switch (copy 0) (arm [ 1, 2 ] arm-body (fallback fallback-body)) ⨾ skip
+
+abbrev copy-code : ℕ → ℕ → List ℕ
+copy-code dest src = [ 32, dest, 32, src, 65, 4, 252, 10, 0, 0, 65, 0, 33, 3, 11 ]
+
+abbrev arm-code : ℕ → ℕ → ℕ → List ℕ
+arm-code depth dest src = 12 ∷ depth ∷ 12 ∷ 1 ∷ 11 ∷ copy-code dest src
+
+abbrev select-code : ℕ → ℕ → ℕ → List ℕ
+select-code depth dest src =
+    [ 32, 0, 33, 4, 2, 64, 32, 4, 65, 1, 70, 32, 4, 65, 2, 70, 114, 4, 64 ]
+    ++ arm-code depth dest src
+
+abbrev memory-context : Context
+memory-context = record inside { memory = true }
+
+arm-typed : Expression memory-context [ [], [], [] ] 11 (arm-code 2 1 2) [] [] (copy-code 1 2)
+arm-typed = br {ty = []} {middle = []} (byte omega) refl (br {ty = []} (byte omega) refl end)
+
+abbrev branches : List Case
+branches = [
+  ([ false, false, true ], arm-body, arm-code 2 1 2, 12 ∷ 1 ∷ 11 ∷ copy-code 1 2),
+  ([ false, true ], fallback-body, copy-code 1 2, [ 11 ]),
+]
+
+abbrev Fragment : Sites → Case → Type 0
+Fragment sites x = Emits 1 sites ⊥ ⊥ (Unit {0}) [ 1, 1, 1, 1 ] 13 x.0 x.1 x.2 x.3
+
+each-arm : {sites : Sites} (x : Case) → Among x branches → Fragment sites x
+each-arm _ this = exits (byte omega) (through (through found))
+each-arm _ (later-case this) =
+    transfer tt (λ context aimed locals e. absurd (grind (aimed, e)))
+      (copied refl (one-get (byte omega) no-gets)) (copied refl (one-get (byte omega) no-gets))
+      (worded (positive omega omega λ last. absurd omega)) (byte omega) (byte omega) (byte omega)
+      (positive omega omega λ last. absurd omega) (byte omega) refl omega done
+each-arm _ (later-case (later-case impossible)) = elim impossible [ ]
+
+select-emits : {sites : Sites} → Fragment sites ([ true ], selection, select-code 2 1 2, [])
+select-emits {sites} =
+    switches {c = memory-context} {ls' = [ [] ]} {cases = branches}
+      (copied refl (one-get (byte omega) no-gets)) (byte omega) omega omega
+      (then (get (byte omega) refl) (
+        then (const (positive omega omega λ last. absurd omega)) (
+          then (binary-op eq32) (
+            then (get (byte omega) refl) (
+              then (const (positive omega omega λ last. absurd omega)) (
+                then (binary-op eq32) (
+                  then (binary-op or32) (
+                    if-then arm-typed (
+                      then (get (byte omega) refl) (
+                        then (get (byte omega) refl) (
+                          then (const (positive omega omega λ last. absurd omega)) (
+                            then (memory-copy refl (byte omega) (byte omega) (byte omega)) (
+                              then (const (positive omega omega λ last. absurd omega))
+                                (then (set (byte omega) refl) end))))))))))))))
+      (test-arm
+        (first-key (byte omega) (positive omega omega λ last. absurd omega)
+          (next-key (byte omega) (positive omega omega λ last. absurd omega) no-keys))
+        arm-typed default-arm)
+      (each-arm {sites = sites}) (λ _ _. unrestricted) no-projections done
+
+pub check-selection : (ctx : Running) (code : List ℕ)
+    → Option (Fragment (λ _ _ _ _. ⊥, (λ _ _ _ _ _. ⊥, ctx)) ([ true ], selection, code, []))
+check-selection ctx code = elim (List-discrete ℕ_discrete (select-code 2 1 2) code) [
+  | yes e ↦ some (
+      subst (λ c. Fragment (λ _ _ _ _. ⊥, (λ _ _ _ _ _. ⊥, ctx)) ([ true ], selection, c, [])) e
+        select-emits)
+  | no _ ↦ none
+]
+
+pub selection-verdicts : (ctx : Running)
+    → [ accepts (check-selection ctx (select-code 2 1 2)),
+        accepts (check-selection ctx (select-code 1 1 2)),
+        accepts (check-selection ctx (select-code 2 2 1)) ]
+      ≡ [ true, false, false ]
+unfolding check-selection List-discrete ℕ_discrete
+selection-verdicts ctx = refl
+
+abbrev pub copy-body : Mir
+copy-body =
+    assign 2 (extract (copy 0) 0 0)
+    ⨾ assign 3 (extract (copy 0) 0 1)
+    ⨾ assign 5 (extract (copy 1) 0 1)
+    ⨾ assign 4 (binary ne usize (copy 3) (copy 5))
+    ⨾ Statement.cond (copy 4) (abort user_abort ⨾ unreachable ⨾ skip) skip
+    ⨾ assign 7 (binary ne usize (copy 3) (constant usize 0))
+    ⨾ Statement.cond (copy 7)
+        (assign 8 (operand (copy 2))
+          ⨾ assign 10 (extract (copy 1) 0 0)
+          ⨾ assign 9 (operand (copy 10))
+          ⨾ bulk 11 copy_bytes [ copy 8, copy 9, copy 3 ]
+          ⨾ skip)
+        skip
+    ⨾ return (constant unit 0)
+    ⨾ skip
+
+abbrev pub copy-signature : Signature
+copy-signature = record { parameters = [ i32, i32, i32, i32 ]; results = [ i32 ] }
+
+abbrev pub copy-entry : Code
+copy-entry = record {
+  locals = copies 18 i32 [ i64 ];
+  code = [ 32, 0, 33, 4, 32, 1, 33, 5, 32, 3, 33, 7, 32, 5, 32, 7, 71, 33, 6, 32, 6, 4, 64, 0, 0, 5,
+      11, 32, 5, 65, 0, 71, 33, 8, 32, 8, 4, 64, 32, 4, 33, 9, 32, 2, 33, 11, 32, 11, 33, 10, 32, 9,
+      32, 10, 32, 5, 252, 10, 0, 0, 65, 0, 33, 12, 5, 11, 65, 0, 15, 0, 11 ];
+}
+
+abbrev pub SliceCopy : Module → ℕ → Function → Type 0
+SliceCopy m i f = Callee m i copy-signature copy-entry × (f.body ≡ copy-body)
+
+abbrev pub operation : BinaryOp → Ty → Bool → Mir
+operation op ty false = assign 2 (binary op ty (copy 0) (copy 1)) ⨾ return (copy 2) ⨾ skip
+operation op ty true =
+    assign 3 (binary op ty (copy 0) (copy 1))
+    ⨾ Statement.cond (copy 3) (assign 2 (operand (copy 0)) ⨾ skip)
+        (assign 2 (operand (copy 1)) ⨾ skip)
+    ⨾ return (copy 2)
+    ⨾ skip
+
+abbrev pub operation-type : Scalar → Signature
+operation-type ty = record { parameters = [ ty, ty ]; results = [ ty ] }
+
+abbrev pub operation-code : ℕ → Scalar → Bool → Code
+operation-code opcode ty false = record {
+  locals = ty ∷ copies 9 i32 [ i64 ];
+  code = [ 32, 0, 32, 1, opcode, 33, 2, 32, 2, 15, 0, 11 ];
+}
+operation-code opcode ty true = record {
+  locals = ty ∷ copies 10 i32 [ i64 ];
+  code = [ 32, 0, 32, 1, opcode, 33, 3, 32, 3, 4, 64, 32, 0, 33, 2, 5, 32, 1, 33, 2, 11, 32, 2, 15,
+      0, 11 ];
+}
+
+abbrev pub BinaryLeaf : Module → ℕ → Function → Type 0
+BinaryLeaf m i f =
+    (op : BinaryOp) × (ty : Ty) × (opcode : ℕ) × (scalar : Scalar) × (choose : Bool) × Direct op ty
+      opcode
+    × (f.body ≡ operation op ty choose)
+    × Callee m i (operation-type scalar) (operation-code opcode scalar choose)
+
+abbrev temporary : Bool → List ℕ
+temporary false = [ 1 ]
+temporary true = [ 1, 1 ]
+
+pub binary-emits :
+    {sites : Sites} {reads writes stacks : Type 0} {op : BinaryOp} {ty : Ty} {opcode : ℕ}
+    (scalar : Scalar) (choose : Bool)
+    → Direct op ty opcode
+    → Emits 1 sites reads writes stacks
+        ([ 1, 1 ] ++ temporary choose)
+        (2 + length (zeros (operation-code opcode scalar choose).locals))
+        []
+        (operation op ty choose)
+        (operation-code opcode scalar choose).code
+        []
+binary-emits scalar false direct =
+    computes direct (copied refl (one-get (byte omega) no-gets))
+      (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
+binary-emits {opcode = opcode} scalar true direct =
+    let s = operation-type scalar in
+    let env = context [ s ] s (operation-code opcode scalar true).locals in
+    computes direct (copied refl (one-get (byte omega) no-gets))
+      (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
+      (conds {c = env} {ls' = []} (copied refl (one-get (byte omega) no-gets))
+        (then (get (byte omega) refl) (then (set (byte omega) refl) end))
+        (then (get (byte omega) refl) (then (set (byte omega) refl) end))
+        (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
+        (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
+
+pub binary-leaf : {m : Module} {i : ℕ} {f : Function} → BinaryLeaf m i f → Leaf m i f [ 1, 1 ] 1
+binary-leaf checked = (operation-type checked.3, operation-code checked.2 checked.3 checked.4,
+    temporary checked.4, checked.7, refl, refl,
+    λ sites. rw checked.6 (binary-emits checked.3 checked.4 checked.5))
+
+abbrev copy-context : Context
+copy-context = record (context [ copy-signature ] copy-signature copy-entry.locals) {
+  memory = true;
+}
+
+pub copy-emits : {sites : Sites} {reads writes stacks : Type 0}
+    → stacks
+    → Emits 1 sites reads writes stacks
+        [ 2, 2, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1 ]
+        23 [] copy-body copy-entry.code []
+copy-emits may = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+    sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      sets (picks omega omega (byte omega)) (byte omega) refl omega (
+        computes unequal-word (copied refl (one-get (byte omega) no-gets))
+          (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
+          (conds {c = copy-context} {ls' = []} (copied refl (one-get (byte omega) no-gets))
+            (then (trap {after = []}) (then trap end)) end aborts done
+            (guarded-copy {c = copy-context} {ls' = []} may refl
+              (copied refl (one-get (byte omega) no-gets))
+              (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+              (copied refl (one-get (byte omega) no-gets))
+              (then (get (byte omega) refl) (
+                then (set (byte omega) refl) (
+                  then (get (byte omega) refl) (
+                    then (set (byte omega) refl) (
+                      then (get (byte omega) refl) (
+                        then (set (byte omega) refl) (
+                          then (get (byte omega) refl) (
+                            then (get (byte omega) refl) (
+                              then (get (byte omega) refl) (
+                                then (memory-copy refl (byte omega) (byte omega) (byte omega)) (
+                                  then (const (positive omega omega λ last. absurd omega))
+                                    (then (set (byte omega) refl) end))))))))))))
+              (prepare refl (passes (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
+                omega
+                (prepare refl (picks omega omega (byte omega)) (byte omega) refl omega (
+                  prepare refl (passes (copied refl (one-get (byte omega) no-gets))) (byte omega)
+                    refl omega
+                    (finish-copy (copied refl (one-get (byte omega) no-gets))
+                      (copied refl (one-get (byte omega) no-gets))
+                      (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
+                      (byte omega) (positive omega omega λ last. absurd omega) (byte omega) refl
+                      omega))))
+              (returns (λ e. omega) (nothing (positive omega omega λ last. absurd omega))))))))
+
+pub copy-leaf : {m : Module} {i : ℕ} {f : Function} → SliceCopy m i f → Leaf m i f [ 2, 2 ] 1
+copy-leaf checked = (copy-signature, copy-entry, [ 1, 1, 1, 1, 0, 1, 1, 1, 1, 1 ], checked.0, refl,
+    refl, λ sites. rw checked.1 (copy-emits tt))

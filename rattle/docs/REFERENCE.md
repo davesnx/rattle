@@ -47,6 +47,10 @@ Only an explicit `#![targets("x86_64-linux")]` lets the whole crate assume a 64-
 
 `rattle build --unproved --target wasm-js` builds an experimental WebAssembly module without a proof verdict. List source crates in dependency order and give `--wasm-export NAME` once per public function to export. Each name must identify exactly one public function at a crate root. The build needs no `main`. Every crate must declare `wasm-js`, including any `core` it uses. The standard `core` still targets Linux.
 
+For the [zlib browser module](../examples/zlib/browser/build.mjs), run from `rattle/` with `--wasm-check codec` and export `compress_bound`, `decompress`, `compress_level` and `compress`. The compiler [checks the bytes against MIR](../logic/wasm-output/README.md) for every reachable body before writing the file. AnTT checks the proposed memory layouts against the compiler's quoted declarations, using `antt/lib` and `logic` in the current directory. Its cache is `<output>.layouts`. The build still requires `--unproved` for the codec source.
+
+`--wasm-check compress_bound` checks the bound export without running the layout proofs. It requires the full module's heap reset, so a build of that export alone fails the check.
+
 With `--incremental` or `--watch`, the compiler reuses unchanged crates and writes a complete Wasm module on each successful build. It resolves the requested exports again and follows their calls after each edit. A failed build removes the previous module. Fix the source and rebuild in the same session. Start a new session to change the target, export list, features or limits. Wasm builds reject prebuilt `.rti` inputs.
 
 Exported functions accept and return `i32`, `u32`, `isize` and `usize` as WebAssembly `i32` values. JavaScript sees signed results. Use `result >>> 0` to read an unsigned result. Constants and static initializers use 32-bit pointers and a 32-bit `usize`.

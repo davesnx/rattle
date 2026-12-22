@@ -6,6 +6,8 @@
 //! Each one gives a fresh build's errors, or a program that behaves like a fresh build's. That is only
 //! tested, so no step that leads to a verdict takes anything from it. `docs/REFERENCE.md` has exceptions.
 
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
 use super::crates::Crate;
 use super::executable::Executable;
 use super::kept::Kept;
@@ -24,9 +26,10 @@ use std::io::{self, Read, Write};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-#[never_panics]
 #[unconfined]
-pub fn run(arguments: &Arguments<'_>, listed: &[Crate<'_>], pool: &Pool) -> Result<(), String> {
+pub fn run(arguments: &Arguments<'_>, listed: &[Crate<'_>], pool: &Pool) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
     let mut build = Build {
         crates: Vec::new(),
         bases: Bases::new(),
@@ -64,14 +67,15 @@ struct Build {
 }
 
 impl Build {
-    #[never_panics]
     #[unconfined]
     fn serve(
         &mut self,
         arguments: &Arguments<'_>,
         listed: &[Crate<'_>],
         pool: &Pool,
-    ) -> Result<(), String> {
+    ) -> Result<(), String>
+        panics_only_if { AnttMayPanic }
+    {
         // A build skips the dependents of a crate that fails, and those would then look new.
         if arguments.watches {
             self.take_changes(listed, pool);
@@ -82,7 +86,11 @@ impl Build {
             match self.answer_and_wait(&outcome, arguments.watches, listed, pool) {
                 Ok(true) => {}
                 Ok(false) => {
-                    return outcome.map_err(|_| String::from("error: the last build failed"));
+                    return outcome.map_err(
+                        |_|
+                            panics_only_if { ⊥ }
+                        { String::from("error: the last build failed") },
+                    );
                 }
                 Err(error) => return Err(format!("error: can't use a standard stream: {error}")),
             }
@@ -160,14 +168,15 @@ impl Build {
         has_changed
     }
 
-    #[never_panics]
     #[unconfined]
     fn rebuild(
         &mut self,
         arguments: &Arguments<'_>,
         listed: &[Crate<'_>],
         pool: &Pool,
-    ) -> Result<(), String> {
+    ) -> Result<(), String>
+        panics_only_if { AnttMayPanic }
+    {
         if arguments.target == BuildTarget::WasmJs {
             disk::remove_old_output(arguments.output)?;
             return round::wasm(listed, &mut self.crates, &mut self.bases, arguments, pool);

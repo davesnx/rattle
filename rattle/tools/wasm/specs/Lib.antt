@@ -39,6 +39,8 @@ from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
+pub mod Allows
+
 pub data Kind : List ℕ → ValueType → List ℕ → Type 0 where
   kind-i32 : {rest : List ℕ} → Kind (127 ∷ rest) I32 rest
   kind-i64 : {rest : List ℕ} → Kind (126 ∷ rest) I64 rest
@@ -532,6 +534,7 @@ pub data CodeMatch (types : List Signature) (functions : List ℕ) (globals : Li
       → length body.jumps ≡ length body.code
       → Jumps (context-of types functions globals limits body.locals s.results) bytes body.code
           body.jumps 0
+      → body.encoded.now ≡ bytes
       → CodeMatch types functions globals limits body
           (record { locals = map scalar declared; code = bytes })
 
@@ -542,6 +545,26 @@ pub data Pairwise (types : List Signature) (functions : List ℕ) (globals : Lis
       → CodeMatch types functions globals limits body code
       → Pairwise types functions globals limits bodies codes
       → Pairwise types functions globals limits (body ∷ bodies) (code ∷ codes)
+
+abbrev pub code-of : List Signature → Body → Code
+code-of types body =
+    let parameters : List ValueType =
+      elim (get_elem? types body.ty) [ none ↦ [] | some s ↦ s.parameters ] in
+    record {
+      locals = map scalar (drop (length parameters) body.locals);
+      code = body.encoded.now;
+    }
+
+abbrev pub model-of : Module → Model
+model-of m = record {
+  types = map signature m.types;
+  functions = m.functions;
+  memory = memory-of m.memory;
+  globals = map global-of m.globals;
+  exports = map export-of m.exports;
+  codes = map (code-of m.types) m.bodies;
+  segments = map segment-of m.«data»;
+}
 
 abbrev pub Matches : Module → Model → Type 0
 Matches runtime model =
@@ -566,6 +589,7 @@ pub data CodeItem (types : List Signature) (functions : List ℕ) (globals : Lis
       → length body.jumps ≡ length body.code
       → Jumps (context-of types functions globals limits body.locals s.results) middle body.code
           body.jumps 0
+      → body.encoded.now ≡ middle
       → CodeItem types functions globals limits bytes body (drop size after)
 
 abbrev pub types-only : Module → Module → Type 0
@@ -712,6 +736,13 @@ branch-types results label = map scalar (branch-list results label)
 
 abbrev pub labels-of : List validate-Label → List ValueType → List (List Scalar)
 labels-of labels results = reverse (map (branch-types results) labels)
+
+abbrev pub empty-label : validate-Label
+empty-label = record { result = none; repeat = false; outer = false }
+
+abbrev pub outer-labels : ℕ → List validate-Label
+outer-labels zero = []
+outer-labels (suc depth) = outer-labels depth ++ [ empty-label ]
 
 abbrev pub Ready : Module → List ValueType → List ValueType → List validate-Label → List ℕ
     → List ℕ → List Scalar → Type 0

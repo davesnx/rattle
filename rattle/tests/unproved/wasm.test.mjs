@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { constants, deflateSync, inflateSync } from "node:zlib";
@@ -407,7 +407,7 @@ test("zlib compress_bound at stored block boundaries", (t) => {
 
 const stackTop = 16 * 1024 * 1024;
 
-function buildWithMemory(cwd, source, names, dependencies = {}) {
+function buildWithMemory(cwd, source, names, dependencies = {}, check = []) {
     const output = join(cwd, "module.wasm");
     const core = resolve(import.meta.dirname, "../../examples/zlib/wasm/core.rt");
     const args = [
@@ -421,7 +421,8 @@ function buildWithMemory(cwd, source, names, dependencies = {}) {
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     const bytes = readFileSync(output);
-    const rebuilt = spawnSync(compiler, [...args, "--incremental"], { cwd, encoding: "utf8", input: "\n" });
+    const checkedCwd = check.length ? resolve(import.meta.dirname, "../..") : cwd;
+    const rebuilt = spawnSync(compiler, [...args, ...check, "--incremental"], { cwd: checkedCwd, encoding: "utf8", input: "\n" });
     assert.ifError(rebuilt.error);
     assert.equal(rebuilt.status, 0, rebuilt.stderr);
     assert.equal(rebuilt.stdout, "ok\nok\n");
@@ -432,6 +433,53 @@ function buildWithMemory(cwd, source, names, dependencies = {}) {
         ...names.map(name => ({ name, kind: "function" })),
         { name: "memory", kind: "memory" },
     ]);
+    if (check.length) {
+        const app = join(cwd, "app.rt");
+        const appArgs = args.map(arg => arg.replace(`app=${source}`, `app=${app}`));
+        const decoder = join(cwd, "decode.rt");
+        const decode = dependencies.decode.split(",")[0];
+        const decoderArgs = args.map(arg => arg.replace(`decode=${decode}`, `decode=${decoder}`));
+        const changedCore = join(cwd, "core.rt");
+        const coreArgs = args.map(arg => arg === `core=${core}` ? `core=${changedCore}` : arg);
+        for (const [original, file, changedArgs, before, after] of [
+            [source, app, appArgs, "pub fn compress(", "pub fn compress(extra: u32, "],
+            [source, app, appArgs, "compress_level(data, out, 0)", "compress_level(data, out, 1)"],
+            [decode, decoder, decoderArgs, "if stream.len() < 8 {", "if stream.len() < 7 {"],
+            [core, changedCore, coreArgs, "        self.len\n", "        0\n"],
+            [core, changedCore, coreArgs, "if len != 0 {", "if len == 0 {"],
+            [core, changedCore, coreArgs, "bytes + 65535", "bytes + 65534"],
+            [core, changedCore, coreArgs, "if self < other { self } else { other }", "if self < other { other } else { self }"],
+        ]) {
+            const text = readFileSync(original, "utf8");
+            assert(text.includes(before));
+            writeFileSync(file, text.replace(before, after));
+            const built = spawnSync(compiler, changedArgs, { cwd, encoding: "utf8" });
+            assert.equal(built.status, 0, built.stderr);
+            assert(WebAssembly.validate(readFileSync(output)));
+            const checked = spawnSync(compiler, [...changedArgs, ...check], { cwd: checkedCwd, encoding: "utf8" });
+            assert.equal(checked.status, 1, checked.stderr);
+            assert.match(checked.stderr, /Wasm checker rejected/);
+            assert.equal(existsSync(output), false);
+        }
+        const additions = Array.from({ length: 130 }, (_, i) => `let n${i + 1} = n${i} + 1;`);
+        const manyLocals = ["let n0 = self.len;", ...additions, "n130 == 130"].join("\n");
+        writeFileSync(changedCore, readFileSync(core, "utf8").replace("self.len == 0", manyLocals));
+        const large = spawnSync(compiler, [...coreArgs, ...check], { cwd: checkedCwd, encoding: "utf8" });
+        assert.equal(large.status, 0, large.stderr);
+        assert(WebAssembly.validate(readFileSync(output)));
+        const zip = join(cwd, "wasm.rt");
+        writeFileSync(zip, readFileSync(dependencies.zip));
+        const bound = readFileSync(join(dirname(dependencies.zip), "bound.rt"), "utf8");
+        writeFileSync(join(cwd, "bound.rt"), bound.replace("5 *", "4 *"));
+        const changed = args.map(arg => arg === `zip=${dependencies.zip}` ? `zip=${zip}` : arg);
+        for (const name of ["codec", "compress_bound"]) {
+            const rejected = spawnSync(compiler, [...changed, "--wasm-check", name], { cwd: checkedCwd, encoding: "utf8" });
+            assert.ifError(rejected.error);
+            assert.equal(rejected.status, 1);
+            assert(rejected.stderr.includes(`Wasm checker rejected \`${name}\``), rejected.stderr);
+            assert.equal(existsSync(output), false);
+        }
+    }
     return () => new WebAssembly.Instance(module).exports;
 }
 
@@ -580,7 +628,7 @@ test("zlib levels 0–10 interoperate with Node and reuse one Wasm instance", (t
         lean_matches: join(root, "third_party/lean-zip/lean_matches/src/wasm.rt,core,bytes,lean_blocks"),
         lean_optimal: join(root, "third_party/lean-zip/lean_optimal/src/wasm.rt,core,bytes,lean_blocks"),
         decode: join(root, "examples/zlib/wasm/decode.rt,core,checksum"),
-    });
+    }, ["--wasm-check", "codec"]);
     const { compress, compress_bound, compress_level, decompress, memory } = fresh();
     let seed = 42;
     for (const n of [0, 1, 4096, 4097, 65534, 65535, 65536, 131070, 131071, 262145]) {

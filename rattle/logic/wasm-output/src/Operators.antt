@@ -3,40 +3,57 @@
 
 -- MIR operators that one Wasm instruction computes.
 
+use Prim.Native.Nat
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from RattleDenotation.Context use
     Action, Context, as_pointer, as_usize, concrete, gives, has_type, performs, with_layout
 from RattleDenotation.Denotation use or_fault, run_action
 from RattleDenotation.Expressions use
-    Locals, begin_storage, end_storage, evaluate, needed_align, offset_by, scalar_value, with_field,
-    with_place
+    Locals, begin_storage, end_storage, evaluate, gives_in, needed_align, offset_by, read,
+    scalar_value, store_action, with_field, with_place
 from RattleDenotation.Intrinsics use as_word, moved_by
 from RattleDenotation.Operations use Call, Op, abort, on_memory
+from RattleIeee.Round use size as bit-length
 from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌
-from RattleLanguage.Bytes use Bytes
-from RattleLanguage.Layout use layout_of
+from RattleLanguage.Bits use count_places
+from RattleLanguage.Bytes use Bytes, digits, read_digits, read_provenance
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Layout.Scalars use Layout, bool_layout, int_layout
+from RattleLanguage.Layout.Shapes use Field, Shape
 from RattleLanguage.MemoryOp use allocate_stack, free_stack, load, store
-from RattleLanguage.Operators use binary_mode, binary_value, cast_value
-from RattleLanguage.Options use bind
+from RattleLanguage.Operators use binary_mode, binary_value, cast_value, unary_mode, unary_value
+from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Syntax use
-    BinaryOp, Intrinsic, Local, Operand, Place, Rvalue, Ty, add, array, constant, copy, deref, div,
-    element_of, gt, i32, int, intrinsic, lt, mul, strict, sub, type_overflow, u32, u8, usize
+    BinaryOp, IntTy, Intrinsic, Local, Operand, Place, Rvalue, Ty, UnaryOp, add, array, bit_and,
+    bit_or, bit_xor, bool, constant, copy, deref, div, element_of, eq, field_of, ge, gt, i32, int,
+    intrinsic, isize, le, leading_zeros, load as fetch, lt, mul, ne, non_null, not, raw_pointer,
+    rem, shl, shr, strict, sub, type_overflow, u16, u32, u64, u8, usize, wrapping
 from RattleLanguage.Target use wasm_js
-from RattleLanguage.Types use Concrete, array_of, scalar
+from RattleLanguage.Types use
+    Concrete, a_const, array_of, instance_of, maybe_uninit_of, scalar, simd_of, variants_of,
+    witness_of
 from RattleLanguage.Value use
-    Byte, Pointer, Provenance, Value, byte, has_nan, no_provenance, ptr, uninit, unit
+    Byte, Pointer, Provenance, Value, bool as truth, byte, from_bits, has_nan, int as number,
+    no_provenance, ptr, uninit, unit
 from RattleTrees.Node use fault, op, ◌⊕◌
 from RattleTrees.Tree use Tree, node, pure
 from RattleWasm.Execution use Transition, binary-step, running, unary-step
+from RattleWasm.Machine use little, loaded
 from RattleWasm.Numeric use
-    add32, add64, div32, extend-s, extend-u, gtu32, lt32, lts32, mul32, mul64, sub64
+    add32, add64, and32, clz32, div32, div64, eq32, eqz32, extend-s, extend-u, ge32, gt64, gtu32,
+    leu32, lt32, lts32, mul32, mul64, ne32, or32, rem32, rem64, shl32, shl64, shr32, sub32, sub64,
+    xor32
+from RattleWasm.Typing use is-memory, memory-exponent
 from RattleWasmOutput.Words use word
-from native.Bool use ltb
+pub from RattleWasmOutput.Words use quiet
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
 from std.Bool use cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
 
 -- The program is compiled for `wasm-js`, so a `usize` is a `u32`.
 abbrev pub Aimed : Context → Type 0
@@ -59,22 +76,128 @@ bit _ = 0
 -- A MIR operator at a type, and the opcode that computes it.
 pub data Direct : BinaryOp → Ty → ℕ → Type 0 where
   less-signed : Direct lt (int i32) 72
+  less-unsigned : Direct lt (int u32) 73
   more-unsigned : Direct gt (int u32) 75
   more-word : Direct gt usize 75
   less-word : Direct lt usize 73
+  at-most-word : Direct le usize 77
+  at-most-unsigned : Direct le (int u32) 77
+  at-least-word : Direct ge usize 79
+  at-least-unsigned : Direct ge (int u32) 79
+  equal-word : Direct eq usize 70
+  equal-byte : Direct eq (int u8) 70
+  equal-half : Direct eq (int u16) 70
+  equal-full : Direct eq (int u32) 70
+  unequal-word : Direct ne usize 71
+  unequal-byte : Direct ne (int u8) 71
+  unequal-signed : Direct ne (int i32) 71
   divided-word : Direct (div strict) usize 110
+  divided-unsigned : Direct (div strict) (int u32) 110
   sum-word : Direct (add strict) usize 106
+  sum-unsigned : Direct (add strict) (int u32) 106
   product-word : Direct (mul strict) usize 108
+  difference-word : Direct (sub strict) usize 107
+  shift-left : Direct (shl strict) usize 116
+  shift-right : Direct (shr strict) usize 118
+  shift-left32 : Direct (shl strict) (int u32) 116
+  shift-right32 : Direct (shr strict) (int u32) 118
+  remainder-word : Direct (rem strict) usize 112
+  masked : Direct bit_and (int u32) 113
+  both : Direct bit_and bool 113
+  combined : Direct bit_or (int u32) 114
+  toggled : Direct bit_xor (int u32) 115
+  masked-word : Direct bit_and usize 113
+  combined-word : Direct bit_or usize 114
+  toggled-word : Direct bit_xor usize 115
+  wrapping-sum : Direct (add wrapping) (int u32) 106
+  wrapping-word-sum : Direct (add wrapping) usize 106
+  wrapping-word-difference : Direct (sub wrapping) usize 107
+  wrapping-difference : Direct (sub wrapping) (int u32) 107
+  wrapping-product : Direct (mul wrapping) (int u32) 108
+  wide-sum : Direct (add wrapping) (int u64) 124
+  wide-product : Direct (mul wrapping) (int u64) 126
+  wide-quotient : Direct (div strict) (int u64) 128
+  wide-remainder : Direct (rem strict) (int u64) 130
+  wide-more : Direct gt (int u64) 86
+  wide-shift : Direct (shl strict) (int u64) 134
 
 pub direct-plain :
-    {op : BinaryOp} {ty : Ty} {opcode : ℕ} → Direct op ty opcode → binary_mode op ≡ strict
+    {op : BinaryOp} {ty : Ty} {opcode : ℕ} → Direct op ty opcode → gives_in (binary_mode op) ≡ gives
 direct-plain less-signed = refl
+direct-plain less-unsigned = refl
 direct-plain more-unsigned = refl
 direct-plain more-word = refl
 direct-plain less-word = refl
+direct-plain at-most-word = refl
+direct-plain at-most-unsigned = refl
+direct-plain at-least-word = refl
+direct-plain at-least-unsigned = refl
+direct-plain equal-word = refl
+direct-plain equal-byte = refl
+direct-plain equal-half = refl
+direct-plain equal-full = refl
+direct-plain unequal-word = refl
+direct-plain unequal-byte = refl
+direct-plain unequal-signed = refl
 direct-plain divided-word = refl
+direct-plain divided-unsigned = refl
 direct-plain sum-word = refl
+direct-plain sum-unsigned = refl
 direct-plain product-word = refl
+direct-plain difference-word = refl
+direct-plain shift-left = refl
+direct-plain shift-right = refl
+direct-plain shift-left32 = refl
+direct-plain shift-right32 = refl
+direct-plain remainder-word = refl
+direct-plain masked = refl
+direct-plain both = refl
+direct-plain combined = refl
+direct-plain toggled = refl
+direct-plain masked-word = refl
+direct-plain combined-word = refl
+direct-plain toggled-word = refl
+direct-plain wrapping-sum = refl
+direct-plain wrapping-word-sum = refl
+direct-plain wrapping-word-difference = refl
+direct-plain wrapping-difference = refl
+direct-plain wrapping-product = refl
+direct-plain wide-sum = refl
+direct-plain wide-product = refl
+direct-plain wide-quotient = refl
+direct-plain wide-remainder = refl
+direct-plain wide-more = refl
+direct-plain wide-shift = refl
+
+abbrev pub Counts : Type 0
+Counts = (n : ℕ) → n < 2 ^ 32 → count_places 32 (λ i. eqb (n / 2 ^ i) 0) ≡ 32 - bit-length n
+
+pub data One : UnaryOp → Ty → ℕ → Type 0 where
+  leading : Counts → One leading_zeros usize 103
+  invert : One not bool 69
+
+pub unary-plain :
+    {op : UnaryOp} {ty : Ty} {opcode : ℕ} → One op ty opcode → gives_in (unary_mode op) ≡ gives
+unary-plain (leading _) = refl
+unary-plain invert = refl
+
+pub unary-sound :
+    {op : UnaryOp} {ty : Ty} {opcode : ℕ} {rest s ls : List ℕ} (context : Context) (a v : Value)
+    (x : ℕ)
+    → Aimed context
+    → One op ty opcode
+    → has_type context a ty ≡ true
+    → unary_value op a ≡ some v
+    → word a ≡ some x
+    → (z : ℕ) × (word v ≡ some z)
+      × Transition (running (opcode ∷ rest) (x ∷ s) ls) (running rest (z ∷ s) ls)
+unary-sound ctx a v x aimed invert typed computed input =
+    (bit v, grind, rw (let same : bit v ≡ cond (eqb x 0) 1 0 = grind in same) (unary-step eqz32))
+unary-sound ctx a v x aimed (leading counts) typed computed input =
+    let known : has_type ctx a (int u32) ≡ true = sym (word-typed ctx a aimed) ∙ typed in
+    let result : v ≡ number u32 (pos (count_places 32 λ i. eqb (x / 2 ^ i) 0)) = grind in
+    let fits : x < 2 ^ 32 = grind in
+    (32 - bit-length x, rw (result, counts x fits) grind, unary-step clz32)
 
 pub direct-sound :
     {op : BinaryOp} {ty : Ty} {opcode : ℕ} {rest s ls : List ℕ} (context : Context) (a b v : Value)
@@ -89,6 +212,8 @@ pub direct-sound :
       × Transition (running (opcode ∷ rest) (y ∷ x ∷ s) ls) (running rest (z ∷ s) ls)
 direct-sound context a b v x y aimed less-signed typed computed left right =
     (bit v, grind, binary-step lts32 grind)
+direct-sound context a b v x y aimed less-unsigned typed computed left right =
+    (bit v, grind, binary-step lt32 grind)
 direct-sound context a b v x y aimed more-unsigned typed computed left right =
     (bit v, grind, binary-step gtu32 grind)
 direct-sound context a b v x y aimed more-word typed computed left right =
@@ -97,15 +222,102 @@ direct-sound context a b v x y aimed more-word typed computed left right =
 direct-sound context a b v x y aimed less-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     (bit v, grind, binary-step lt32 grind)
+direct-sound context a b v x y aimed at-most-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (bit v, grind, binary-step leu32 grind)
+direct-sound context a b v x y aimed at-most-unsigned typed computed left right =
+    (bit v, grind, binary-step leu32 grind)
+direct-sound context a b v x y aimed at-least-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (bit v, grind, binary-step ge32 grind)
+direct-sound context a b v x y aimed at-least-unsigned typed computed left right =
+    (bit v, grind, binary-step ge32 grind)
+direct-sound context a b v x y aimed equal-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (bit v, grind, binary-step eq32 grind)
+direct-sound context a b v x y aimed equal-byte typed computed left right =
+    (bit v, grind, binary-step eq32 grind)
+direct-sound context a b v x y aimed equal-half typed computed left right =
+    (bit v, grind, binary-step eq32 grind)
+direct-sound context a b v x y aimed equal-full typed computed left right =
+    (bit v, grind, binary-step eq32 grind)
+direct-sound context a b v x y aimed unequal-byte typed computed left right =
+    (bit v, grind, binary-step ne32 grind)
+direct-sound context a b v x y aimed unequal-signed typed computed left right =
+    (bit v, grind, binary-step ne32 grind)
+direct-sound context a b v x y aimed unequal-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (bit v, grind, binary-step ne32 grind)
 direct-sound context a b v x y aimed divided-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (x / y, grind, binary-step div32 grind)
+direct-sound context a b v x y aimed divided-unsigned typed computed left right =
     (x / y, grind, binary-step div32 grind)
 direct-sound context a b v x y aimed sum-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     ((x + y) % 2 ^ 32, grind, binary-step add32 refl)
+direct-sound context a b v x y aimed sum-unsigned typed computed left right =
+    ((x + y) % 2 ^ 32, grind, binary-step add32 refl)
 direct-sound context a b v x y aimed product-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     ((x * y) % 2 ^ 32, grind, binary-step mul32 refl)
+direct-sound context a b v x y aimed difference-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    ((2 ^ 32 + x - y) % 2 ^ 32, grind, binary-step sub32 refl)
+direct-sound context a b v x y aimed shift-left typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    ((x * 2 ^ (y % 32)) % 2 ^ 32, grind, binary-step shl32 refl)
+direct-sound context a b v x y aimed shift-right typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (x / 2 ^ (y % 32), grind, binary-step shr32 refl)
+direct-sound context a b v x y aimed shift-left32 typed computed left right =
+    ((x * 2 ^ (y % 32)) % 2 ^ 32, grind, binary-step shl32 refl)
+direct-sound context a b v x y aimed shift-right32 typed computed left right =
+    (x / 2 ^ (y % 32), grind, binary-step shr32 refl)
+direct-sound context a b v x y aimed remainder-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (x % y, grind, binary-step rem32 grind)
+direct-sound context a b v x y aimed masked typed computed left right =
+    (Nat.bit_and x y, grind (bit_and-le_left x y), binary-step and32 refl)
+direct-sound context a b v x y aimed both typed computed left right =
+    (Nat.bit_and x y, grind, binary-step and32 refl)
+direct-sound context a b v x y aimed combined typed computed left right =
+    (Nat.bit_or x y, grind (bit_or-lt-two-pow 32 x y), binary-step or32 refl)
+direct-sound context a b v x y aimed toggled typed computed left right =
+    (Nat.bit_xor x y, grind (bit_xor-lt-two-pow 32 x y), binary-step xor32 refl)
+direct-sound context a b v x y aimed masked-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (Nat.bit_and x y, grind (bit_and-le_left x y), binary-step and32 refl)
+direct-sound context a b v x y aimed combined-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (Nat.bit_or x y, grind (bit_or-lt-two-pow 32 x y), binary-step or32 refl)
+direct-sound context a b v x y aimed toggled-word typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    (Nat.bit_xor x y, grind (bit_xor-lt-two-pow 32 x y), binary-step xor32 refl)
+direct-sound context a b v x y aimed wrapping-sum typed computed left right =
+    ((x + y) % 2 ^ 32, grind, binary-step add32 refl)
+direct-sound context a b v x y aimed wrapping-word-sum typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    ((x + y) % 2 ^ 32, grind, binary-step add32 refl)
+direct-sound context a b v x y aimed wrapping-word-difference typed computed left right =
+    let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
+    ((2 ^ 32 + x - y) % 2 ^ 32, grind, binary-step sub32 refl)
+direct-sound context a b v x y aimed wrapping-difference typed computed left right =
+    ((2 ^ 32 + x - y) % 2 ^ 32, grind, binary-step sub32 refl)
+direct-sound context a b v x y aimed wrapping-product typed computed left right =
+    ((x * y) % 2 ^ 32, grind, binary-step mul32 refl)
+direct-sound context a b v x y aimed wide-sum typed computed left right =
+    ((x + y) % 2 ^ 64, grind, binary-step add64 refl)
+direct-sound context a b v x y aimed wide-product typed computed left right =
+    ((x * y) % 2 ^ 64, grind, binary-step mul64 refl)
+direct-sound context a b v x y aimed wide-quotient typed computed left right =
+    (x / y, grind, binary-step div64 grind)
+direct-sound context a b v x y aimed wide-remainder typed computed left right =
+    (x % y, grind, binary-step rem64 grind)
+direct-sound context a b v x y aimed wide-more typed computed left right =
+    (bit v, grind, binary-step gt64 grind)
+direct-sound context a b v x y aimed wide-shift typed computed left right =
+    ((x * 2 ^ (y % 64)) % 2 ^ 64, grind, binary-step shl64 refl)
 
 -- A MIR operator that faults on overflow: the code widens both operands to 64 bits, applies
 -- `opcode`, and traps unless the result survives narrowing. `extend` is the widening opcode and
@@ -131,10 +343,11 @@ pub data Checked : BinaryOp → Ty → (opcode extend : ℕ) → (ℕ → ℕ) �
   added-word : Checked (add strict) usize 124 173 (λ n. n) λ a b. (a + b) % 2 ^ 64
   subtracted-word : Checked (sub strict) usize 125 173 (λ n. n) λ a b. (2 ^ 64 + a - b) % 2 ^ 64
   multiplied-word : Checked (mul strict) usize 126 173 (λ n. n) λ a b. (a * b) % 2 ^ 64
+  multiplied-unsigned : Checked (mul strict) (int u32) 126 173 (λ n. n) λ a b. (a * b) % 2 ^ 64
 
 pub checked-plain : {op : BinaryOp} {ty : Ty} {opcode extend : ℕ} {wide : ℕ → ℕ} {f : ℕ → ℕ → ℕ}
     → Checked op ty opcode extend wide f
-    → binary_mode op ≡ strict
+    → gives_in (binary_mode op) ≡ gives
 checked-plain added-signed = refl
 checked-plain subtracted-signed = refl
 checked-plain added-unsigned = refl
@@ -142,6 +355,7 @@ checked-plain subtracted-unsigned = refl
 checked-plain added-word = refl
 checked-plain subtracted-word = refl
 checked-plain multiplied-word = refl
+checked-plain multiplied-unsigned = refl
 
 pub widens :
     {op : BinaryOp} {ty : Ty} {opcode extend : ℕ} {wide : ℕ → ℕ} {f : ℕ → ℕ → ℕ}
@@ -155,6 +369,7 @@ widens subtracted-unsigned = unary-step extend-u
 widens added-word = unary-step extend-u
 widens subtracted-word = unary-step extend-u
 widens multiplied-word = unary-step extend-u
+widens multiplied-unsigned = unary-step extend-u
 
 pub applies :
     {op : BinaryOp} {ty : Ty} {opcode extend : ℕ} {wide : ℕ → ℕ} {f : ℕ → ℕ → ℕ}
@@ -168,6 +383,7 @@ applies subtracted-unsigned = binary-step sub64 refl
 applies added-word = binary-step add64 refl
 applies subtracted-word = binary-step sub64 refl
 applies multiplied-word = binary-step mul64 refl
+applies multiplied-unsigned = binary-step mul64 refl
 
 -- A result that MIR defines is the narrowed wide result, which narrowing leaves intact.
 pub checked-sound :
@@ -194,40 +410,85 @@ checked-sound context a b v x y aimed subtracted-word typed computed left right 
 checked-sound context a b v x y aimed multiplied-word typed computed left right =
     let known : has_type context a (int u32) ≡ true = sym (word-typed context a aimed) ∙ typed in
     (grind, grind)
+checked-sound context a b v x y aimed multiplied-unsigned typed computed left right = (grind, grind)
 
--- A cast to `u32` that loses nothing keeps the word.
-pub cast-word :
-    (a v : Value) (n : ℕ) → cast_value (int u32) a ≡ some v → word a ≡ some n → word v ≡ some n
-cast-word a v n cast is = grind
+pub data Conversion : Ty → Ty → Ty → ℕ → Type 0 where
+  to-byte : {t : Ty} → Conversion t (int u8) (int u8) 255
+  to-half : {t : Ty} → Conversion t (int u16) (int u16) 65535
+  to-signed : Conversion (int u32) (int i32) (int i32) 2147483647
+  to-offset : Conversion (int u32) isize (int i32) 2147483647
+  size-signed : Conversion usize (int i32) (int i32) 2147483647
+  size-offset : Conversion usize isize (int i32) 2147483647
+  to-u32 : {t : Ty} → Conversion t (int u32) (int u32) 4294967295
+  to-size : {t : Ty} → Conversion t usize (int u32) 4294967295
+  to-wide : {t : Ty} → Conversion t (int u64) (int u64) 18446744073709551615
 
--- A cast to `u8` keeps the word, which is a byte.
-pub narrow-word : (a v : Value) (n : ℕ)
-    → cast_value (int u8) a ≡ some v
+pub target-of : {from to ty : Ty} {limit : ℕ} (context : Context)
+    → Aimed context
+    → Conversion from to ty limit
+    → concrete context to ≡ some (scalar ty)
+target-of context aimed to-byte = refl
+target-of context aimed to-half = refl
+target-of context aimed to-signed = refl
+target-of context aimed to-offset = rw aimed refl
+target-of context aimed size-signed = refl
+target-of context aimed size-offset = rw aimed refl
+target-of context aimed to-u32 = refl
+target-of context aimed to-size = rw aimed refl
+target-of context aimed to-wide = refl
+
+pub converted : {from to ty : Ty} {limit : ℕ} (context : Context)
+    → Aimed context
+    → (a v : Value) (n : ℕ) → Conversion from to ty limit
+    → has_type context a from ≡ true
+    → cast_value ty a ≡ some v
     → word a ≡ some n
-    → (word v ≡ some n) × (n < 256)
-narrow-word a v n cast is = (grind, grind)
+    → (word v ≡ some n) × (n < limit + 1)
+converted context aimed a v n to-byte typed cast is = (grind, grind)
+converted context aimed a v n to-half typed cast is = (grind, grind)
+converted context aimed a v n to-signed typed cast is = (grind, grind)
+converted context aimed a v n to-offset typed cast is = (grind, grind)
+converted context aimed a v n size-signed typed cast is =
+    let known = sym (word-typed context a aimed) ∙ typed in (grind, grind)
+converted context aimed a v n size-offset typed cast is =
+    let known = sym (word-typed context a aimed) ∙ typed in (grind, grind)
+converted context aimed a v n to-u32 typed cast is = (grind, grind)
+converted context aimed a v n to-size typed cast is = (grind, grind)
+converted context aimed a v n to-wide typed cast is = (grind, grind)
 
--- The pointer that is some bytes further on.
+pub data Stride : IntTy → ℕ → List ℕ → List ℕ → Type 0 where
+  by-one : {rest : List ℕ} → Stride u8 1 (106 ∷ rest) rest
+  by-two : {rest : List ℕ} → Stride u16 2 (65 ∷ 1 ∷ 116 ∷ 106 ∷ rest) rest
+  by-four : {rest : List ℕ} → Stride u32 4 (65 ∷ 2 ∷ 116 ∷ 106 ∷ rest) rest
+
 pub moved : (context : Context)
     → Aimed context
+    → {kind : IntTy} {size : ℕ} {code rest : List ℕ} → Stride kind size code rest
     → (x : Option ℤ) (y : Option Pointer)
     → run_action (
-        bind x λ count. bind y λ pointer. bind (concrete context (int u8)) λ ty.
+        bind x λ count. bind y λ pointer. bind (concrete context (int kind)) λ ty.
           with_layout context ty
             λ layout. gives (ptr (moved_by context pointer (count *ℤ pos layout.size))))
-      ≡ or_fault
-          (bind x λ count. bind y λ pointer. some (ptr (moved_by context pointer (count *ℤ pos 1))))
-moved context aimed none y = refl
-moved context aimed (some count) none = refl
-moved context aimed (some count) (some pointer) = rw aimed refl
+      ≡ or_fault (
+          bind x
+            λ count. bind y λ pointer. some (ptr (moved_by context pointer (count *ℤ pos size))))
+moved context aimed step none y = refl
+moved context aimed step (some count) none = refl
+moved context aimed by-one (some count) (some pointer) = rw aimed refl
+moved context aimed by-two (some count) (some pointer) = rw aimed refl
+moved context aimed by-four (some count) (some pointer) = rw aimed refl
 
 pub moved-word : (context : Context)
     → Aimed context
+    → {kind : IntTy} {size : ℕ} {code rest : List ℕ} → Stride kind size code rest
     → (pointer : Pointer) (index : Value) (count : ℤ) (a i : ℕ) → word (ptr pointer) ≡ some a
     → word index ≡ some i
     → as_word context index ≡ some count
-    → word (ptr (moved_by context pointer (count *ℤ pos 1))) ≡ some ((a + i) % 2 ^ 32)
-moved-word context aimed pointer index count a i first second is = grind
+    → word (ptr (moved_by context pointer (count *ℤ pos size)))
+      ≡ some ((a + (i * size) % 2 ^ 32) % 2 ^ 32)
+moved-word context aimed by-one pointer index count a i first second is = grind
+moved-word context aimed by-two pointer index count a i first second is = grind
+moved-word context aimed by-four pointer index count a i first second is = grind
 
 -- What the bytes of a `u8` are as a value.
 abbrev pub decode8 : Context → Bytes → Option Value
@@ -310,16 +571,178 @@ pub encoded : (context : Context)
     → (p : Provenance) × (bytes 0 ≡ byte b p) × (b < 256)
 encoded context aimed nans b v bytes is stored = (no_provenance, grind, grind)
 
--- A value that has a word has no NaN to choose.
-pub quiet : (v : Value) (n : ℕ) → word v ≡ some n → has_nan v ≡ false
-quiet v n is = grind
+pub data View : IntTy → ℕ → Concrete → Type 0 where
+  numeric : {kind : IntTy} {e : ℕ} → View kind e (scalar (int kind))
+  address-view : View u32 2 (scalar non_null)
+  bool-view : View u8 0 (scalar bool)
 
--- Stack storage for a `u8` is a block of one byte, at any address.
-abbrev pub claiming : ℕ → Tree (Op ⊕ Call) Value
-claiming size = node (op (inl (on_memory (allocate_stack size 1))) λ pointer. pure (ptr pointer))
+pub data WriteAs : IntTy → ℕ → Concrete → Type 0 where
+  store-number : {kind : IntTy} {e : ℕ} → WriteAs kind e (scalar (int kind))
+  store-bool : WriteAs u8 0 (scalar bool)
+
+abbrev pub write-layout : {kind : IntTy} {e : ℕ} {own : Concrete} → WriteAs kind e own → Layout
+write-layout {kind = kind} store-number = int_layout wasm_js kind
+write-layout store-bool = bool_layout wasm_js
+
+abbrev pub interpret-word :
+    {kind : IntTy} {e : ℕ} {own : Concrete} → View kind e own → Bytes → ℕ → Option Value
+interpret-word {kind = kind} numeric bytes n = some (number kind (from_bits kind n))
+interpret-word address-view bytes n =
+    only_if (leb 1 n) (ptr (record { address = n; provenance = read_provenance 4 bytes }))
+interpret-word bool-view bytes n = only_if (ltb n 2) (truth (eqb n 1))
+
+pub data Width : Ty → IntTy → ℕ → ℕ → ℕ → Type 0 where
+  octet : Width (int u8) u8 0 45 58
+  half : Width (int u16) u16 1 47 59
+  full : Width (int u32) u32 2 40 54
+  size-word : Width usize u32 2 40 54
+
+mod _ where
+  pub opcodes : {ty : Ty} {kind : IntTy} {e get set : ℕ}
+      → Width ty kind e get set
+      → (is-memory get ≡ true)
+        × (get < 54)
+        × (memory-exponent get ≡ e)
+        × ((raw : List ℕ) → loaded get raw ≡ little raw)
+        × (is-memory set ≡ true)
+        × (53 < set)
+        × (memory-exponent set ≡ e)
+        × (0 < 2 ^ e)
+  opcodes octet = (refl, omega, refl, λ _. refl, refl, omega, refl, omega)
+  opcodes half = (refl, omega, refl, λ _. refl, refl, omega, refl, omega)
+  opcodes full = (refl, omega, refl, λ _. refl, refl, omega, refl, omega)
+  opcodes size-word = (refl, omega, refl, λ _. refl, refl, omega, refl, omega)
+
+  pub wide-decode : {ty : Ty} {kind : IntTy} {e get set : ℕ}
+      → Width ty kind e get set
+      → (n : ℕ) → n < 256 ^ (2 ^ e)
+      → word (number kind (from_bits kind n)) ≡ some n
+  wide-decode octet n small = grind
+  wide-decode half n small = grind
+  wide-decode full n small = grind
+  wide-decode size-word n small = grind
+
+  pub viewed : {ty : Ty} {kind : IntTy} {e get set : ℕ} {own : Concrete}
+      → Width ty kind e get set
+      → (view : View kind e own) (bytes : Bytes) (n : ℕ) (v : Value) → n < 256 ^ (2 ^ e)
+      → interpret-word view bytes n ≡ some v
+      → word v ≡ some n
+  viewed width numeric bytes n v small is = grind (wide-decode width n small, is)
+  viewed width address-view bytes n v small is = grind is
+  viewed width bool-view bytes n v small is = grind is
+
+  pub wide-encode : {ty : Ty} {kind : IntTy} {e get set : ℕ} {own : Concrete}
+      → Width ty kind e get set
+      → (style : WriteAs kind e own) (v : Value) (b : ℕ) (bytes : Bytes) → word v ≡ some b
+      → (write-layout style).encode 0 v ≡ some bytes
+      → bytes ≡ digits b no_provenance
+  wide-encode octet store-number v b bytes is stored = grind
+  wide-encode half store-number v b bytes is stored = grind
+  wide-encode full store-number v b bytes is stored = grind
+  wide-encode size-word store-number v b bytes is stored = grind
+  wide-encode octet store-bool v b bytes is stored = grind
+
+  abbrev pub Locates : Context → Place → Operand → Concrete → ℕ → Type 0
+  Locates ctx place src own off =
+      ((align : ℕ) → needed_align place align ≡ align)
+      × ((ls : Locals) (next : Pointer → Concrete → Option Action)
+          → with_place ctx ls place next
+            ≡ bind (bind (read ctx ls src) as_pointer) λ p. next (offset_by p off) own)
+
+  pub root-place : {ctx : Context} {ty : Ty} {own : Concrete} {src : Operand}
+      → concrete ctx ty ≡ some own
+      → Locates ctx (deref src ty) src own 0
+  root-place {ctx = ctx} {ty = ty} {own = own} {src = src} found = (λ _. refl,
+      λ ls next. ap (bind (bind (read ctx ls src) as_pointer)) (
+        fun_ext λ p. rw found (
+          ap (λ n. next (record p { address = n }) own)
+            let same : p.address ≡ p.address + 0 = omega in same)))
+
+  pub member :
+      {ctx : Context} {place : Place} {src : Operand} {own field : Concrete} {off index : ℕ}
+      {layout : Layout} {shape : Shape} {entry : Field} {variants : List (List Concrete)}
+      → Locates ctx place src own off
+      → layout_of ctx.declarations own ≡ some layout
+      → shape_of ctx.declarations own ≡ some shape
+      → bind (get_elem? shape.variants 0) (λ fields. get_elem? fields index) ≡ some entry
+      → variants_of ctx.declarations own ≡ some variants
+      → bind (get_elem? variants 0) (λ types. get_elem? types index) ≡ some field
+      → Locates ctx (field_of place 0 index) src field (off + entry.offset)
+  member {ctx = ctx} {src = src} {own = own} {field = field} {off = off} {index = index}
+        {entry = entry} at layout shape position variants found =
+      (at.0,
+        λ ls next.
+          at.1 ls (with_field ctx ls 0 index next)
+          ∙ ap (bind (bind (read ctx ls src) as_pointer)) (
+              fun_ext λ p.
+                part ls next (offset_by p off)
+                ∙ ap (λ q. next q field) (ap (λ n. record p { address = n }) omega)))
+    where
+      part : (ls : Locals) (next : Pointer → Concrete → Option Action) (p : Pointer)
+          → with_field ctx ls 0 index next p own ≡ next (offset_by p entry.offset) field
+      part ls next p = rw (layout, shape, position, variants, found) refl
+
+  pub direct-place : {ty : Ty} {kind : IntTy} {e get set : ℕ} {ctx : Context} {src : Operand}
+      → Width ty kind e get set
+      → Aimed ctx
+      → Locates ctx (deref src ty) src (scalar (int kind)) 0
+  direct-place {ctx = ctx} {src = src} octet aimed =
+      root-place {ctx = ctx} {ty = int u8} {own = scalar (int u8)} {src = src} refl
+  direct-place {ctx = ctx} {src = src} half aimed =
+      root-place {ctx = ctx} {ty = int u16} {own = scalar (int u16)} {src = src} refl
+  direct-place {ctx = ctx} {src = src} full aimed =
+      root-place {ctx = ctx} {ty = int u32} {own = scalar (int u32)} {src = src} refl
+  direct-place {ctx = ctx} {src = src} size-word aimed =
+      root-place {ctx = ctx} {ty = usize} {own = scalar (int u32)} {src = src} (rw aimed refl)
+
+  pub wide-loading :
+      {ty : Ty} {kind : IntTy} {e get set : ℕ} {place : Place} {off : ℕ} {own : Concrete}
+      → Width ty kind e get set
+      → (view : View kind e own) (context : Context) → Aimed context
+      → (locals : Locals) (source : Operand) → Locates context place source own off
+      → evaluate context locals (fetch place)
+        ≡ bind (bind (read context locals source) as_pointer) λ p.
+          performs
+            (on_memory (load (offset_by p off) (2 ^ e) (2 ^ e)))
+            λ bytes. bind (read_digits (2 ^ e) bytes) (interpret-word view bytes)
+  wide-loading octet numeric context aimed locals source at = rw (at.1 locals _, aimed, at.0 1) refl
+  wide-loading octet bool-view context aimed locals source at =
+      rw (at.1 locals _, aimed, at.0 1) refl
+  wide-loading half numeric context aimed locals source at = rw (at.1 locals _, aimed, at.0 2) refl
+  wide-loading full numeric context aimed locals source at = rw (at.1 locals _, aimed, at.0 4) refl
+  wide-loading size-word numeric context aimed locals source at =
+      rw (at.1 locals _, aimed, at.0 4) refl
+  wide-loading full address-view context aimed locals source at =
+      rw (at.1 locals _, aimed, at.0 4) refl
+  wide-loading size-word address-view context aimed locals source at =
+      rw (at.1 locals _, aimed, at.0 4) refl
+
+  pub wide-storing :
+      {ty : Ty} {kind : IntTy} {e get set : ℕ} {place : Place} {off : ℕ} {own : Concrete}
+      → Width ty kind e get set
+      → (style : WriteAs kind e own) (context : Context) → Aimed context
+      → (locals : Locals) (dest source : Operand) → Locates context place dest own off
+      → store_action context locals place source 0
+        ≡ bind (bind (read context locals dest) as_pointer) λ p.
+          bind (bind (read context locals source) ((write-layout style).encode 0)) λ bytes.
+            performs (on_memory (store (offset_by p off) (2 ^ e) (2 ^ e) bytes)) λ _. some unit
+  wide-storing octet store-number context aimed locals dest source at =
+      rw (at.1 locals _, aimed, at.0 1) refl
+  wide-storing octet store-bool context aimed locals dest source at =
+      rw (at.1 locals _, aimed, at.0 1) refl
+  wide-storing half store-number context aimed locals dest source at =
+      rw (at.1 locals _, aimed, at.0 2) refl
+  wide-storing full store-number context aimed locals dest source at =
+      rw (at.1 locals _, aimed, at.0 4) refl
+  wide-storing size-word store-number context aimed locals dest source at =
+      rw (at.1 locals _, aimed, at.0 4) refl
+
+abbrev pub claiming : ℕ → ℕ → Tree (Op ⊕ Call) Value
+claiming size align =
+    node (op (inl (on_memory (allocate_stack size align))) λ pointer. pure (ptr pointer))
 
 pub begins :
-    (context : Context) → Aimed context → run_action (begin_storage context (int u8)) ≡ claiming 1
+    (context : Context) → Aimed context → run_action (begin_storage context (int u8)) ≡ claiming 1 1
 begins context aimed = rw aimed refl
 
 abbrev pub releasing : ℕ → Pointer → Tree (Op ⊕ Call) Value
@@ -334,16 +757,22 @@ finishes context aimed pointer = simp aimed
 abbrev pub overflowed : Option Action
 overflowed = performs (abort type_overflow) absurd
 
-abbrev pub Storage : Ty → ℕ → Type 0
-Storage ty size =
-    (context : Context)
-    → Aimed context
+abbrev pub Storage : Ty → ℕ → ℕ → Context → Type 0
+Storage ty size align context =
+    Aimed context
     → (begin_storage context ty ≡ overflowed)
-      ⊎ ((run_action (begin_storage context ty) ≡ claiming size)
+      ⊎ ((run_action (begin_storage context ty) ≡ claiming size align)
           × ((pointer : Pointer)
               → run_action (end_storage context ty (ptr pointer)) ≡ releasing size pointer))
 
-pub byte-storage : Storage (int u8) 1
+pub layout-storage : {context : Context} {ty : Ty} {own : Concrete} {layout : Layout}
+    → concrete context ty ≡ some own
+    → layout_of context.declarations own ≡ some layout
+    → Storage ty layout.size layout.align context
+layout-storage resolved found aimed =
+    inr (rw (resolved, found) refl, λ p. rw (resolved, found) refl)
+
+pub byte-storage : (context : Context) → Storage (int u8) 1 1 context
 byte-storage context aimed = inr (begins context aimed, finishes context aimed)
 
 abbrev pub initial : ℕ → Rvalue
@@ -428,3 +857,31 @@ located context aimed locals (indexed l index size fields) =
     go (suc d) e none base = inr λ _. refl
     go (suc d) e (some i) none = inr λ _. refl
     go (suc d) e (some i) (some p) = inr λ next. fields context aimed locals d e p next i ∙ grind
+
+pub pointer-bound : (ctx : Context)
+    → Aimed ctx
+    → (p : Pointer) (ty : Ty) → has_type ctx (ptr p) ty ≡ true
+    → p.address < 2 ^ 32
+pointer-bound ctx aimed p ty typed = go (concrete ctx ty) refl
+  where
+    ok : Concrete → Type 0
+    ok own =
+        (l : Layout)
+        → layout_of ctx.declarations own ≡ some l
+        → (bytes : Bytes) → l.encode 0 (ptr p) ≡ some bytes
+        → p.address < 2 ^ 32
+
+    bound : (own : Concrete) → ok own
+    bound (scalar raw_pointer) l is b e = grind (aimed, is, e)
+    bound (scalar non_null) l is b e = grind (aimed, is, e)
+    bound (scalar _) l is b e = absurd (grind (is, e))
+    bound (array_of _ _) l is b e = absurd (grind (is, e))
+    bound (maybe_uninit_of _) l is b e = absurd (grind (is, e))
+    bound (instance_of id args) l is b e = absurd (grind (is, e))
+    bound (simd_of _ _) l is b e = absurd (grind (is, e))
+    bound (a_const _) l is b e = absurd (grind (is, e))
+    bound (witness_of _ _) l is b e = absurd (grind (is, e))
+
+    go : (t : Option Concrete) → concrete ctx ty ≡ t → p.address < 2 ^ 32
+    go none e = absurd (grind (e, typed))
+    go (some own) e = grind (e, typed, bound own)

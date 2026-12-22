@@ -26,7 +26,7 @@ from RattleWasm.Numeric use Scalar
 from RattleWasm.Typing use Signature, i32, i64
 from RattleWasmOutput.Operators use Aimed
 from RattleWasmOutput.Rules use
-    Emits, assigns, copied, counted, ended, function-lands, no-gets, one-get, returns, signed
+    Emits, Sites, assigns, copied, counted, ended, function-lands, no-gets, one-get, returns, signed
 from RattleWasmOutput.Runs use Ends, ends-pure
 from RattleWasmOutput.Words use word
 from native.Decide use dec_lt, ℕ_discrete
@@ -95,12 +95,12 @@ constant-function value = record {
   body = assign 0 (operand (constant (int int32) value)) ⨾ return (copy 0) ⨾ skip;
 }
 
-emitted : (value : ℕ)
+emitted : {sites : Sites} (value : ℕ)
     → value < 64
-    → Emits (λ _ _ _. ⊥) ⊥ ⊥ ⊥ [ 1 ] 11 [] (constant-function value).body (code value) []
+    → Emits 1 sites ⊥ ⊥ ⊥ [ 1 ] 11 [] (constant-function value).body (code value) []
 emitted value small =
     assigns (signed (positive omega small λ last. absurd omega)) (byte omega) refl omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 abbrev empty : Store
 empty = record { globals = []; memory = [] }
@@ -111,7 +111,8 @@ Refines bytes name value =
     (program : Program) (platform : Platform) (context : Context) (v : Value) (steps : ℕ)
     (mem mem' : Memory)
     → Aimed context
-    → Ends program platform steps mem (run_function context (constant-function value) []) mem' v
+    → Ends program (platform, 0) steps mem (run_function context (constant-function value) []) mem'
+        v
     → Decodes bytes (constant-module name value)
       × ((n budget : ℕ) × (word v ≡ some n)
           × Invocation (constant-module name value) [ name ] [] budget empty [ n ] empty)
@@ -120,10 +121,10 @@ pub refines :
     (name value : ℕ) → name < 128 → value < 64 → Refines (constant-export name value) name value
 refines name value short small program platform context v steps mem mem' aimed run =
     let lands =
-      function-lands program platform context aimed {m = constant-module name value}
+      function-lands program (platform, 0) context aimed {m = constant-module name value}
         (λ st _. st ≡ empty) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may)
         (λ may. absurd may) {ls = zeros declared-locals} {st = empty} (constant-function value) [] v
-        (λ _ _ _. ⊥) (λ limit id index sizes link. absurd link) (emitted value small)
+        (λ _ _ _ _. ⊥) (λ limit id index sizes width link. absurd link) (emitted value small)
         (λ l w found. absurd (cc found)) refl run in
     let path = counted (ended lands.4 lands.3) in
     (constant-decodes name value short, (lands.1, path.0, lands.2,
@@ -195,7 +196,7 @@ answers =
       simp pure-bind in
     let checked =
       refines 120 42 omega omega standalone wasm_js plain (Value.int int32 (pos 42)) 0 [] [] refl (
-        subst (λ t. Ends standalone wasm_js 0 [] t [] (Value.int int32 (pos 42))) (sym run)
+        subst (λ t. Ends standalone (wasm_js, 0) 0 [] t [] (Value.int int32 (pos 42))) (sym run)
           (ends-pure _)) in
     let inner = checked.1 in
     let same : inner.0 ≡ 42 = cc inner.2 in

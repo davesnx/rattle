@@ -41,7 +41,7 @@ pub use crate::headers::metavariables::bind_in;
 pub use constants::values::Computed;
 pub use contracts::owed::{Written, path_in_impls};
 pub use contracts::{Contracts, Interfaces, reads_bodies};
-pub use error::Error;
+pub use error::{Error, from_antt};
 pub use headers::unstated_twins;
 pub use hiding::{Hiding, Taking, assumed_laws};
 pub use layers::{Chain, Layers, all_layers};
@@ -52,3 +52,6 @@ pub use source::Crate;
 pub use theorem::Theorem;
 pub use verdict::Verdict;
 pub use verdict::assuming::{ConditionalVerdict, Import};
+pub use quote::{
+    cite, cons, nil, quote_generics, quote_id, quote_impl, quote_ty, quote_type_definition,
+};

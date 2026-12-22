@@ -4,17 +4,19 @@
 -- Single clauses that no whole function here reaches.
 
 from Prim.Native.Nat use ℕ
-from RattleDenotation.Context use Action, Context
+from RattleDenotation.Context use Action, Context, performs
 from RattleDenotation.Denotation use after_iteration, exiting, returned_value, returning
 from RattleDenotation.Expressions use
     Locals, as_witness, declares_method, evaluate, needed_align, part_too_deep
-from RattleDenotation.Intrinsics use as_c_callee, intrinsic_action
+from RattleDenotation.Intrinsics use as_c_callee, intrinsic_action, null
+from RattleDenotation.Operations use on_memory
 from RattleDenotationTests.Trees use impls, nested
 from RattleIeee.Float use binary32
+from RattleLanguage.MemoryOp use map_pages as pages
 from RattleLanguage.Syntax use
-    Ty, UnaryOp, constant, copy, deref, field_of, further, int, table_part, transmute, u16, u32, u8,
-    unary
-from RattleLanguage.Target use x86_64
+    Ty, UnaryOp, constant, copy, deref, field_of, further, int, intrinsic, map_pages, table_part,
+    transmute, u16, u32, u8, unary, usize
+from RattleLanguage.Target use wasm_js, x86_64
 from RattleLanguage.Types use no_args, witness_of
 from RattleLanguage.Value use Provenance, Value, bool, maybe_nan, ptr, to_c_function, to_table
 from RattleLanguageTests.Layouts use declarations
@@ -50,6 +52,12 @@ an_operand_has_the_operators_type :
     evaluate plain (λ _. none) (unary UnaryOp.not (int u16) (constant (int u8) 1)) ≡ none
 an_operand_has_the_operators_type = refl
 
+wasm_allocates_bytes :
+    let ctx : Context = record { declarations = declarations wasm_js; environment = [] } in
+    evaluate ctx (λ _. none) (intrinsic map_pages [ constant usize 17 ])
+    ≡ performs (on_memory (pages 17)) (elim [ some p ↦ some (ptr p) | none ↦ some (ptr null) ])
+wasm_allocates_bytes = refl
+
 a_result_has_its_type : returned_value plain (int u8) (returning (bool true)) ≡ none
 a_result_has_its_type = refl
 
@@ -63,7 +71,8 @@ chooses _ = false
 
 a_nan_gets_any_bits :
     chooses (
-      intrinsic_action plain (transmute (Ty.maybe_nan binary32) (int u32))
+      intrinsic_action plain
+        (transmute (Ty.maybe_nan binary32) (int u32))
         [ maybe_nan binary32 none ])
     ≡ true
 a_nan_gets_any_bits = refl

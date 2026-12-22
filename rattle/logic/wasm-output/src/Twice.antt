@@ -8,12 +8,13 @@ from RattleDenotation.Context use Context as Running
 from RattleDenotation.Denotation use run_function
 from RattleDenotation.Program use Program
 from RattleLanguage.Syntax use
-    Function, FunctionId, add, assign, binary as compute, call as invoke, constant, copy,
-    function as named, i32 as int32, int, return, skip, strict, ◌⨾◌
+    Function, FunctionId, GenericArg, add, assign, binary as compute, call as invoke, constant,
+    copy, function as named, i32 as int32, int, known, return, skip, strict, ◌⨾◌
 from RattleLanguage.Target use Target as Platform, wasm_js
-from RattleLanguage.Value use Value
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee as Instance, Value
 from RattleMemory.Memory use Memory
-from RattleWasm.Binary use byte, positive
+from RattleWasm.Binary use Unsigned, byte, continued, positive, terminal
 from RattleWasm.Execution use Locals, copies, declared, group, none-left, zeros
 from RattleWasm.Machine use Callee, Invocation, Store, callee, here, invocation
 from RattleWasm.Module use
@@ -27,8 +28,9 @@ from RattleWasm.Typing use
 from RattleWasmOutput.Linking use Table, links, passed-at
 from RattleWasmOutput.Operators use Aimed, added-signed
 from RattleWasmOutput.Rules use
-    Emits, calls, checks, copied, counted, ended, function-lands, no-gets, none-passed, none-pushed,
-    one-get, one-passed, one-pushed, returns, signed, total
+    CallSite, Emits, MapSites, Places, Single, Sites, calls, checks, copied, counted, ended,
+    function-lands, monomorphic, no-gets, no-sets, none-passed, none-pushed, one-get, one-passed,
+    one-pushed, place-one, returns, signed, total
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words
 from native.Decide use ℕ_discrete
@@ -169,45 +171,84 @@ bump-function = record {
       ⨾ skip;
 }
 
-abbrev pub twice-function : FunctionId → Function
-twice-function bump = record {
-  generics = record { parameter_count = 0; terms = [] };
+abbrev twice-with : FunctionId → List GenericArg → Function
+twice-with bump terms = record {
+  generics = record { parameter_count = length terms; terms = [] };
   parameters = [ int int32 ];
   result = int int32;
   variables = [ int int32, int int32 ];
   body =
-      invoke 2 (named bump []) [ copy 0 ]
-      ⨾ invoke 1 (named bump []) [ copy 2 ]
+      invoke 2 (named bump terms) [ copy 0 ]
+      ⨾ invoke 1 (named bump terms) [ copy 2 ]
       ⨾ return (copy 1)
       ⨾ skip;
 }
 
+abbrev pub twice-function : FunctionId → Function
+twice-function bump = twice-with bump []
+
 -- The MIR function `bump` is the module's function 1.
-abbrev Linked : FunctionId → FunctionId → ℕ → List ℕ → Type 0
-Linked bump id position sizes = (id ≡ bump) × (position ≡ 1) × (sizes ≡ [ 1 ])
+abbrev Linked : FunctionId → Instance → ℕ → List ℕ → ℕ → Type 0
+Linked bump = Single bump [] 1 [ 1 ]
 
-outer-emits : (bump : FunctionId)
-    → Emits (Linked bump) ⊥ ⊥ ⊥ [ 1, 1, 1 ] 8 [] (twice-function bump).body outer-code []
-outer-emits bump =
+outer-emits : (sites : Sites) (bump : FunctionId) (terms : List GenericArg)
+    → sites.0 (named bump terms) 1 [ 1 ] 1
+    → Emits 1 sites ⊥ ⊥ ⊥ [ 1, 1, 1 ] 8 [] (twice-with bump terms).body outer-code []
+outer-emits sites bump terms link =
     calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte omega)
-      (byte omega) refl omega (refl, refl, refl)
+      (place-one no-sets (byte omega)) refl omega link
       (calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte omega)
-        (byte omega) refl omega (refl, refl, refl)
-        (returns (copied refl (one-get (byte omega) no-gets))))
+        (place-one no-sets (byte omega)) refl omega link
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
-inner-emits :
-    (bump : FunctionId) → Emits (Linked bump) ⊥ ⊥ ⊥ [ 1, 1 ] 7 [] bump-function.body inner-code []
-inner-emits bump =
+pub specialized : {maps : MapSites} (ctx : Running) (bump : FunctionId) (ty : Concrete)
+    → Emits 1
+        (CallSite (record ctx { environment = [ some ty ] }) (Single bump [ ty ] 1 [ 1 ]), maps)
+        ⊥ ⊥ ⊥
+        [ 1, 1, 1 ]
+        8 []
+        (twice-with bump [ known 0 ]).body
+        outer-code []
+specialized {maps} ctx bump ty =
+    outer-emits
+      (CallSite (record ctx { environment = [ some ty ] }) (Single bump [ ty ] 1 [ 1 ]), maps) bump
+      [ known 0 ]
+      (record { id = bump; generic_args = [ ty ] }, λ _. refl, (refl, refl, refl, refl, refl))
+
+pub pair-call : (sites : Sites) (id : FunctionId)
+    → sites.0 (named id []) 1 [ 1 ] 2
+    → Emits 2 sites ⊥ ⊥ ⊥
+        [ 1, 2 ]
+        3 []
+        (invoke 1 (named id []) [ copy 0 ] ⨾ return (copy 1) ⨾ skip)
+        [ 32, 0, 16, 1, 33, 2, 33, 1, 32, 1, 32, 2, 15, 0, 11 ]
+        []
+pair-call sites id link =
+    calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte omega)
+      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega link
+      (returns (λ e. omega) (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))))
+
+pub reversed-pair : Places 1 2 [ 33, 1, 33, 2 ] [] → ⊥
+reversed-pair (place-one (place-one no-sets first) _) = different first refl
+  where
+    different : {n : ℕ} {rest : List ℕ} → Unsigned 5 [ 1, 33, 2 ] n rest → n ≡ 2 → ⊥
+    different (terminal _ _ _) e = absurd omega
+    different (continued _ large _ _) e = absurd omega
+
+inner-emits : {sites : Sites} → Emits 1 sites ⊥ ⊥ ⊥ [ 1, 1 ] 7 [] bump-function.body inner-code []
+inner-emits =
     checks added-signed (copied refl (one-get (byte omega) no-gets))
       (signed (positive omega omega λ last. absurd omega)) (byte omega) (byte omega) overflow
       (byte omega) (byte omega) refl omega omega omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 table :
     (program : Program) (platform : Platform) (bump : FunctionId)
     (built : program.declarations.target ≡ wasm_js)
     → program.functions bump ≡ some bump-function
-    → Table program platform built
+    → Table program
+        (platform, 0)
+        built
         (Linked bump)
         (λ st _. st ≡ empty)
         ⊥
@@ -218,17 +259,18 @@ table :
         ⊥
         (λ may. absurd may)
         λ may. absurd may
-table program platform bump built has id position sizes link = (bump-function, unary,
+table program platform bump built has id position sizes width link = (bump-function, unary,
     record { locals = inner-locals; code = inner-code }, [], [ 1 ],
-    ap program.functions link.0 ∙ has, refl,
+    ap program.functions link.0 ∙ has,
     subst (λ x. Callee twice-module x unary (record { locals = inner-locals; code = inner-code }))
       (sym link.1) (callee refl refl refl),
-    refl, omega (ap total link.2),
-    subst
-      (λ s.
-        Emits (Linked bump) ⊥ ⊥ ⊥ (s ++ [ 1 ]) (total s + length (zeros inner-locals)) []
-          bump-function.body inner-code [])
-      (sym link.2) (inner-emits bump))
+    sym link.4, omega (ap total link.2),
+    λ context _.
+      subst
+        (λ s.
+          Emits 1 (CallSite context (Linked bump), _) ⊥ ⊥ ⊥ (s ++ [ 1 ])
+            (total s + length (zeros inner-locals)) [] bump-function.body inner-code [])
+        (sym link.2) inner-emits)
 
 -- Whatever the MIR function returns for an argument, in a program that has `bump`, calling the
 -- export with the argument's word returns the result's word.
@@ -242,8 +284,8 @@ Refines bytes =
         → Aimed context
         → program.functions bump ≡ some bump-function
         → word argument ≡ some x
-        → Ends program platform steps mem (run_function context (twice-function bump) [ argument ])
-            mem' v
+        → Ends program (platform, 0) steps mem
+            (run_function context (twice-function bump) [ argument ]) mem' v
         → (n budget : ℕ) × (word v ≡ some n)
           × Invocation twice-module name [ x ] budget empty [ n ] empty)
 
@@ -251,14 +293,14 @@ pub refines : Refines twice-export
 refines = (twice-decodes, twice-valid,
     λ program platform context bump argument v x steps mem mem' built aimed has is run.
       let lands =
-        function-lands program platform context aimed {m = twice-module} (λ st _. st ≡ empty) ⊥
+        function-lands program (platform, 0) context aimed {m = twice-module} (λ st _. st ≡ empty) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           {ls = x ∷ zeros outer-locals} {st = empty} (twice-function bump) [ argument ] v
           (Linked bump)
-          (links program platform built (Linked bump) (λ st _. st ≡ empty) ⊥ (λ may. absurd may) ⊥
-            (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
+          (links program (platform, 0) built (Linked bump) (λ st _. st ≡ empty) ⊥
+            (λ may. absurd may) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
             (table program platform bump built has))
-          (outer-emits bump)
+          (outer-emits (CallSite context (Linked bump), _) bump [] (monomorphic context))
           (passed-at (one-passed (word-words argument x is) refl refl none-passed) [ 1, 1 ]
             (zeros outer-locals))
           refl run in

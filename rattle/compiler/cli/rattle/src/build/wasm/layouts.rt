@@ -1,0 +1,135 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
+use crate::sources::Sources;
+use antt::{Module, Project, Term};
+use base::{ItemId, ItemPath};
+use cli::arguments::Arguments;
+use mir::{Declaration, PackedDeclaration};
+use prover::{
+    cite, cons, nil, quote_generics, quote_id, quote_impl, quote_ty, quote_type_definition,
+};
+use std::collections::HashMap;
+use wasm_output::{Argument, FieldPart, Instance};
+
+#[never_panics]
+fn layout(name: &str) -> Term {
+    cite("RattleWasmOutput", "Layouts", name)
+}
+
+#[never_panics]
+fn argument(value: Argument) -> Term {
+    match value {
+        Argument::Type(ty) => cite("RattleLanguage", "Types", "scalar").apply(quote_ty(ty)),
+        Argument::Const(n) => cite("RattleLanguage", "Types", "a_const").apply(Term::Number(n)),
+        Argument::Impl(id) => cite("RattleLanguage", "Types", "witness_of")
+            .apply(quote_id(id))
+            .apply(cite("RattleLanguage", "Types", "no_args")),
+    }
+}
+
+#[never_panics]
+fn field(part: FieldPart) -> Term {
+    layout(match part {
+        FieldPart::Order => "part-order",
+        FieldPart::Tokens => "part-tokens",
+        FieldPart::Address => "part-address",
+        FieldPart::Record => "part-record",
+        FieldPart::Scalar => "part-scalar",
+        FieldPart::Flag => "part-flag",
+        FieldPart::Slice => "part-slice",
+        FieldPart::Pointer => "part-pointer",
+        FieldPart::Length => "part-length",
+    })
+}
+
+#[never_panics]
+pub(super) fn evidence(
+    table: &[Instance<'_>],
+    declarations: &HashMap<ItemId, &PackedDeclaration>,
+    depth: u32,
+) -> Module {
+    let mut types = nil();
+    let mut impls = nil();
+    for (&id, item) in declarations {
+        match item.get() {
+            Declaration::Type(t) => types = cons(
+                Term::pair(quote_id(id), quote_type_definition(t)),
+                types,
+            ),
+            Declaration::Impl(i) => impls = cons(Term::pair(quote_id(id), quote_impl(i)), impls),
+            _ => {}
+        }
+    }
+    let mut module = Module::new();
+    module.define(
+        "declarations",
+        cite("RattleLanguage", "Types", "Declarations"),
+        layout("declarations")
+            .apply(Term::Number(depth as u64))
+            .apply(types)
+            .apply(impls),
+        None,
+    );
+    for (i, item) in table.iter().enumerate() {
+        let mut args = nil();
+        for arg in item.arguments.iter().rev() {
+            args = cons(argument(*arg), args);
+        }
+        let mut fields = nil();
+        for &(root, index, part, offset) in item.members.iter().rev() {
+            fields = cons(
+                layout("descriptor")
+                    .apply(Term::Number(root as u64))
+                    .apply(Term::Number(index as u64))
+                    .apply(field(part))
+                    .apply(Term::Number(offset as u64)),
+                fields,
+            );
+        }
+        let goal = layout("Valid")
+            .apply(Term::global(&ItemPath::root("WasmCodec"), "declarations"))
+            .apply(quote_generics(item.source.get().generics))
+            .apply(args)
+            .apply(fields);
+        module.define_opaque(&format!("body-{i}"), goal, layout("confirmed"), None);
+    }
+    module
+}
+
+#[unconfined]
+pub(super) fn check(evidence: Module, arguments: &Arguments<'_>) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
+    let mut project = Project::new();
+    for (name, folder) in [
+        ("std", "antt/lib/src"),
+        ("native", "antt/lib/native/src"),
+        ("RattleIntegers", "logic/semantics/integers/src"),
+        ("RattleIeee", "logic/semantics/ieee/src"),
+        ("RattleLanguage", "logic/semantics/language/src"),
+        ("RattleMemory", "logic/semantics/memory/src"),
+        ("RattleTrees", "logic/semantics/trees/src"),
+        ("RattleDenotation", "logic/semantics/denotation/src"),
+        ("RattleGenerated", "logic/generated/src"),
+        ("RattleWasm", "logic/wasm/src"),
+        ("RattleWasmOutput", "logic/wasm-output/src"),
+    ] {
+        project.add_folder(name, folder);
+    }
+    project.add_module(ItemPath::root("WasmCodec"), evidence);
+    let cache = format!("{}.layouts", arguments.output);
+    project
+        .check(&cache, arguments.threads.unwrap_or(4))
+        .map_err(
+            |errors|
+                panics_only_if { ⊥ }
+            {
+                let report = Sources::none().render(&prover::from_antt(errors));
+                format!("error: Wasm codec layout check failed:\n{report}")
+            },
+        )?;
+    Ok(())
+}

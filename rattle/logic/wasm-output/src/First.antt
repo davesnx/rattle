@@ -9,10 +9,11 @@ from RattleDenotation.Denotation use run_function
 from RattleDenotation.Program use Program
 from RattleLanguage.Syntax use
     Function, FunctionId, Statement, Ty, address_of, assign, binary as compute, call as invoke,
-    cast, constant, copy, deref, extract, function as named, further, gt, int, load as fetch,
+    cast, constant, copy, deref, extract, function as named, further, gt, int, known, load as fetch,
     operand, raw_pointer, return, skip, strict, sub, u32, u8, usize, ◌⨾◌
 from RattleLanguage.Target use Target as Platform, wasm_js
-from RattleLanguage.Value use Value
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee as Instance, Value
 from RattleMemory.Memory use Memory
 from RattleWasm.Binary use Signed32, byte, continued, more, positive, terminal, terminal64
 from RattleWasm.Execution use
@@ -32,19 +33,20 @@ from RattleWasm.Typing use
     end, get, i32, i64, if-else, if-then, leave, load as load-typed, memory-size as size-typed,
     next as then, set, tee, trap, unary-op
 from RattleWasmOutput.Host use Bytewise, host-backs, host-memory
-from RattleWasmOutput.Linking use Table, links, passed-at
+from RattleWasmOutput.Linking use Leaf, Table, links, passed-at
 from RattleWasmOutput.Operators use Aimed, more-word, subtracted-word
 from RattleWasmOutput.Rules use
-    Backs, Emits, Reaches, assigns, calls, casts, checks, computes, conds, copied, counted, done,
-    ended, function-returns, here, join, literally, loads, moves, no-gets, none-passed, none-pushed,
-    one-get, one-passed, one-pushed, picks, returns, sets, then as step, through-pointer, total,
-    worded
+    Backs, CallSite, Emits, MapSites, Reaches, Single, Sites, assigns, calls, casts, checks,
+    computes, conds, copied, counted, done, ended, function-returns, here, join, literally, loads,
+    monomorphic, moves, no-gets, no-sets, none-passed, none-pushed, one-get, one-passed, one-pushed,
+    picks, place-one, returns, sets, then as step, through-pointer, total, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, words
 from native.Decide use ℕ_discrete
 from native.List use length
 from std.Bool use Bool, false, true
 from std.List use List, List-discrete, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -205,24 +207,29 @@ first-function slice len = record {
 }
 
 -- The MIR function `len` is the module's function 1, and takes a slice's two words.
-abbrev pub Linked : FunctionId → FunctionId → ℕ → List ℕ → Type 0
-Linked len id position sizes = (id ≡ len) × (position ≡ 1) × (sizes ≡ [ 2 ])
+abbrev pub Linked : FunctionId → Instance → ℕ → List ℕ → ℕ → Type 0
+Linked len = Single len [] 1 [ 2 ]
 
 abbrev layout : List ℕ
 layout = [ 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 
-first-emits : (slice : Ty) (len : FunctionId)
-    → Emits (Linked len) (Unit {0}) ⊥ ⊥ layout 17 [] (first-function slice len).body first-code []
-first-emits slice len =
+first-emits : {maps : MapSites} (context : Running) (slice : Ty) (len : FunctionId)
+    → Emits 1
+        (CallSite context (Linked len), maps)
+        (Unit {0})
+        ⊥ ⊥ layout 17 []
+        (first-function slice len).body
+        first-code []
+first-emits ctx slice len =
     calls
       (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) none-pushed)
-      (byte omega) (byte omega) refl omega (refl, refl, refl)
+      (byte omega) (place-one no-sets (byte omega)) refl omega (monomorphic ctx)
       (computes more-word (copied refl (one-get (byte omega) no-gets))
         (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
         (conds (copied refl (one-get (byte omega) no-gets)) taken-typed otherwise-typed
           (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega (
-            sets (picks omega (byte omega)) (byte omega) refl omega (
-              sets (picks omega (byte omega)) (byte omega) refl omega (
+            sets (picks omega omega (byte omega)) (byte omega) refl omega (
+              sets (picks omega omega (byte omega)) (byte omega) refl omega (
                 checks {ls' = [ [], [ i32 ] ]} subtracted-word
                   (copied refl (one-get (byte omega) no-gets))
                   (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
@@ -243,19 +250,108 @@ first-emits slice len =
                           omega done))))))))
           (assigns (literally (positive omega omega λ last. absurd omega)) (byte omega) refl omega
             done)
-          (returns (copied refl (one-get (byte omega) no-gets)))))
+          (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))
 
-pub len-emits : {reads writes stacks : Type 0} (slice : Ty) (len : FunctionId)
-    → Emits (Linked len) reads writes stacks [ 2, 1 ] 13 [] (len-function slice).body len-code []
-len-emits slice len =
-    sets (picks omega (byte omega)) (byte omega) refl omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+pub len-emits : {sites : Sites} {reads writes stacks : Type 0} (slice : Ty)
+    → Emits 1 sites reads writes stacks [ 2, 1 ] 13 [] (len-function slice).body len-code []
+len-emits slice =
+    sets (picks omega omega (byte omega)) (byte omega) refl omega
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
+
+abbrev pub Length : Module → ℕ → Function → Type 0
+Length m i f = Callee m i binary len-entry × (f.body ≡ (len-function usize).body)
+
+pub length-leaf : {m : Module} {i : ℕ} {f : Function} → Length m i f → Leaf m i f [ 2 ] 1
+length-leaf checked =
+    (binary, len-entry, [ 1 ], checked.0, refl, refl, λ sites. rw checked.1 (len-emits usize))
+
+abbrev pub Lengths : FunctionId → ℕ → ℕ → Instance → ℕ → List ℕ → ℕ → Type 0
+Lengths id bytes wide f i sizes width =
+    Single id [ scalar (int u8) ] bytes [ 2 ] f i sizes width
+    ⊎ Single id [ scalar (int u32) ] wide [ 2 ] f i sizes width
+
+pub lengths-table :
+    (m : Module) (program : Program) (platform : Platform)
+    (built : program.declarations.target ≡ wasm_js) (id : FunctionId) (bytes wide : ℕ)
+    (f : Function) (st : Store)
+    → program.functions id ≡ some f
+    → Length m bytes f
+    → Length m wide f
+    → Table program
+        (platform, 0)
+        built
+        (Lengths id bytes wide)
+        (λ s _. s ≡ st)
+        ⊥
+        {m = m}
+        (λ may. absurd may)
+        ⊥
+        (λ may. absurd may)
+        ⊥
+        (λ may. absurd may)
+        λ may. absurd may
+lengths-table m program platform built id bytes wide f st found first second inst i sizes width
+      link =
+    let facts : (inst.id ≡ id) × Callee m i binary len-entry × (sizes ≡ [ 2 ]) × (width ≡ 1) =
+      elim link [
+        | inl a ↦ (a.0, subst (λ x. Callee m x binary len-entry) (sym a.1) first.0, a.2, a.4)
+        | inr a ↦ (a.0, subst (λ x. Callee m x binary len-entry) (sym a.1) second.0, a.2, a.4)
+      ] in
+    (f, binary, len-entry, [], [ 1 ], ap program.functions facts.0 ∙ found, facts.1, sym facts.3,
+      omega (ap total facts.2),
+      λ context _.
+        subst
+          (λ s.
+            Emits 1 (CallSite context (Lengths id bytes wide), _) ⊥ ⊥ ⊥ (s ++ [ 1 ])
+              (total s + length (zeros len-locals)) [] f.body len-code [])
+          (sym facts.2)
+          (subst (λ body. Emits 1 _ ⊥ ⊥ ⊥ [ 2, 1 ] 13 [] body len-code []) (sym first.1)
+            (len-emits usize)))
+
+mod _ (context : Running) (id : FunctionId) (middle : Concrete) where
+  abbrev caller : Running
+  caller = record context {
+    environment = [ some (scalar (int u8)), some middle, some (scalar (int u32)) ];
+  }
+
+  pub two-lengths : {maps : MapSites}
+      → Emits 1
+          (CallSite caller (Lengths id 5 68), maps)
+          ⊥ ⊥ ⊥
+          [ 2, 2, 2, 2, 2, 1, 1, 1, 1, 2, 1, 1 ]
+          71 []
+          (invoke 10 (named id [ known 0 ]) [ copy 0 ]
+            ⨾ invoke 11 (named id [ known 2 ]) [ copy 1 ]
+            ⨾ skip)
+          [ 32, 0, 32, 1, 16, 5, 33, 16, 32, 2, 32, 3, 16, 68, 33, 17 ]
+          []
+  two-lengths =
+      calls
+        (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) none-pushed)
+        (byte omega) (place-one no-sets (byte omega)) refl omega
+        (record { id = id; generic_args = [ scalar (int u8) ] }, λ _. refl,
+          inl (refl, refl, refl, refl, refl))
+        (calls
+          (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
+            none-pushed)
+          (byte omega) (place-one no-sets (byte omega)) refl omega
+          (record { id = id; generic_args = [ scalar (int u32) ] }, λ _. refl,
+            inr (refl, refl, refl, refl, refl))
+          done)
+
+  pub swapped-lengths : CallSite caller (Lengths id 5 68) (named id [ known 0 ]) 68 [ 2 ] 1 → ⊥
+  swapped-lengths site = elim site.2 [
+    | inl a ↦ absurd (omega a.1)
+    | inr a ↦ absurd (grind (site.1 λ _. none, a.3))
+  ]
 
 table :
     (program : Program) (platform : Platform) (slice : Ty) (len : FunctionId) (st : Store)
     (built : program.declarations.target ≡ wasm_js)
     → program.functions len ≡ some (len-function slice)
-    → Table program platform built
+    → Table program
+        (platform, 0)
+        built
         (Linked len)
         (λ st' mem. (st' ≡ st) × Backs st' mem)
         (Unit {0})
@@ -266,15 +362,16 @@ table :
         ⊥
         (λ may. absurd may)
         λ may. absurd may
-table program platform slice len st built has id position sizes link = (len-function slice, binary,
-    len-entry, [], [ 1 ], ap program.functions link.0 ∙ has, refl,
-    subst (λ x. Callee first-module x binary len-entry) (sym link.1) (callee refl refl refl), refl,
-    omega (ap total link.2),
-    subst
-      (λ s.
-        Emits (Linked len) (Unit {0}) ⊥ ⊥ (s ++ [ 1 ]) (total s + length (zeros len-locals)) []
-          (len-function slice).body len-code [])
-      (sym link.2) (len-emits slice len))
+table program platform slice len st built has id position sizes width link = (len-function slice,
+    binary, len-entry, [], [ 1 ], ap program.functions link.0 ∙ has,
+    subst (λ x. Callee first-module x binary len-entry) (sym link.1) (callee refl refl refl),
+    sym link.4, omega (ap total link.2),
+    λ context _.
+      subst
+        (λ s.
+          Emits 1 (CallSite context (Linked len), _) (Unit {0}) ⊥ ⊥ (s ++ [ 1 ])
+            (total s + length (zeros len-locals)) [] (len-function slice).body len-code [])
+        (sym link.2) (len-emits slice))
 
 pub stack-base : {rest : List ℕ} → Signed32 5 (128 ∷ 128 ∷ 128 ∷ 8 ∷ rest) 16777216 rest
 stack-base =
@@ -468,7 +565,7 @@ Refines bytes =
         → p ≤ pages st.memory * 65536
         → n ≤ pages st.memory * 65536 - p
         → Bytewise st
-        → Ends program platform steps (host-memory st p n)
+        → Ends program (platform, 0) steps (host-memory st p n)
             (run_function context (first-function slice len) [ given ]) mem' v
         → (k budget : ℕ) × (word v ≡ some k)
           × Invocation first-module name [ p, n ] budget st [ k ] st)
@@ -478,15 +575,15 @@ refines = (first-decodes, first-valid,
     λ program platform context slice len st given v p n steps mem' built aimed has is above small
         within fits bytewise run.
       let landed =
-        function-returns program platform context aimed {m = first-module}
+        function-returns program (platform, 0) context aimed {m = first-module}
           (λ st' mem. (st' ≡ st) × Backs st' mem) (Unit {0}) (λ _ st' mem good. good.1) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           {ls = p ∷ n ∷ zeros first-locals} {cs = [ frame 1 [ 11 ] [] [ p, n ] [] ]} {st = st}
           (first-function slice len) [ given ] v (Linked len) steps
-          (links program platform built (Linked len) (λ st' mem. (st' ≡ st) × Backs st' mem)
+          (links program (platform, 0) built (Linked len) (λ st' mem. (st' ≡ st) × Backs st' mem)
             (Unit {0}) (λ _ st' mem good. good.1) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may)
             (λ may. absurd may) (table program platform slice len st built has) steps)
-          omega (first-emits slice len)
+          omega (first-emits context slice len)
           (passed-at (one-passed is refl refl none-passed) [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
             (zeros first-locals))
           (refl, host-backs st p n bytewise (grind (within, fits))) run in

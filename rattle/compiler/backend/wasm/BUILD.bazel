@@ -1,0 +1,22 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//tests:defs.bzl", "theorem_test")
+
+rattle_library(
+    name = "wasm_output",
+    logic = "//compiler:wasm_output_logic",
+    deps = [
+        "//compiler/base",
+        "//compiler/mir",
+        "//library/std",
+        "//tools/wasm",
+    ],
+)
+
+theorem_test(
+    name = "wasm_output_test",
+    size = "small",
+    crate = ":wasm_output",
+)

@@ -4,14 +4,16 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
 from RattleDenotation.Context use Context as Running
 from RattleDenotation.Denotation use run_function
-from RattleDenotation.Program use Program
+from RattleDenotation.Operations use Invocation as Request, call as request
+from RattleDenotation.Program use Program, enter, no_foreign_code, tree_for
 from RattleLanguage.Options use bind
 from RattleLanguage.Syntax use
-    Function, FunctionId, Ty, add, assign, binary, call as invoke, constant, copy, div,
-    function as named, int, mul, non_null, raw_pointer, return, skip, strict, u32, unit, usize, ◌⨾◌
+    BinaryOp, Body, Function, FunctionId, FunctionRef, GenericArg, Generics, Operand, Statement,
+    Term, Ty, add, assign, binary, call as invoke, constant, copy, div, function as named, int, mul,
+    non_null, raw_pointer, return, skip, strict, u32, unit, usize, ◌⨾◌
 from RattleLanguage.Target use Target as Platform, wasm_js
-from RattleLanguage.Types use compare_numbers
-from RattleLanguage.Value use Value
+from RattleLanguage.Types use compare_numbers, scalar
+from RattleLanguage.Value use Callee as Instance, Value
 from RattleMemory.Memory use Memory
 from RattleWasm.Binary use Signed32, byte, more, positive
 from RattleWasm.Execution use copies, get-local, literal, zeros
@@ -23,13 +25,13 @@ from RattleWasm.Module use
     memory as exported-memory
 from RattleWasm.Numeric use Scalar
 from RattleWasm.Typing use Expression, Signature, end, i32, i64, next as then, trap
-from RattleWasmOutput.Linking use Table, links, passed-at
+from RattleWasmOutput.Linking use Table, entered, links, passed-at
 from RattleWasmOutput.Operators use
     Aimed, added-word, divided-word, multiplied-word, product-word, sum-word
 from RattleWasmOutput.Rules use
-    Emits, Reaches, calls, checks, computes, copied, counted, ended, function-returns, here, join,
-    no-gets, none-passed, none-pushed, one-get, one-passed, one-pushed, returns, then as step,
-    total, worded
+    CallSite, Emits, MapSites, Reaches, Single, Sites, calls, checks, computes, copied, counted,
+    ended, function-returns, here, join, monomorphic, no-gets, no-sets, none-passed, none-pushed,
+    one-get, one-passed, one-pushed, place-one, returns, then as step, total, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words
 from native.Bool use ltb, ltb-eq-true_iff
@@ -39,16 +41,16 @@ from std.List use List, List-discrete, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev name : List ℕ
+abbrev pub name : List ℕ
 name = [ 99, 111, 109, 112, 114, 101, 115, 115, 95, 98, 111, 117, 110, 100 ]
 
-abbrev unary : Signature
+abbrev pub unary : Signature
 unary = record { parameters = [ i32 ]; results = [ i32 ] }
 
-abbrev wrapper : ℕ → Code
+abbrev pub wrapper : ℕ → Code
 wrapper body = record { locals = []; code = [ 65, 128, 10, 36, 1, 32, 0, 16, body, 11 ] }
 
-abbrev bound : ℕ → Code
+abbrev pub bound : ℕ → Code
 bound inner = record {
   locals = copies 10 i32 [ i64 ];
   code = [ 32, 0, 16, inner, 33, 1, 32, 1, 15, 0, 11 ];
@@ -64,7 +66,7 @@ overhead checked = [ 32, 5, 173, 65, 1, 173, 124, 34, 15, 167, 173, 32, 15, 82, 
     167, 33, 3 ]
 overhead reduced = [ 32, 5, 65, 1, 106, 33, 4, 65, 5, 32, 4, 108, 33, 3 ]
 
-abbrev stored : Form → Code
+abbrev pub stored : Form → Code
 stored form = record {
   locals = copies 14 i32 [ i64 ];
   code =
@@ -119,18 +121,16 @@ divisor : {rest : List ℕ} → Signed32 5 (255 ∷ 255 ∷ 3 ∷ rest) 65535 re
 divisor =
     more omega omega omega (more omega omega omega (positive omega omega λ last. absurd omega))
 
-abbrev Linked : FunctionId → ℕ → FunctionId → ℕ → List ℕ → Type 0
-Linked id inner f position sizes = (f ≡ id) × (position ≡ inner) × (sizes ≡ [ 1 ])
+abbrev Linked : FunctionId → ℕ → Instance → ℕ → List ℕ → ℕ → Type 0
+Linked id inner = Single id [] inner [ 1 ]
 
-stored-emits : (id : FunctionId) (inner : ℕ) (form : Form)
-    → Emits
-        (Linked id inner)
-        ⊥ ⊥ ⊥
+stored-emits : {sites : Sites} (form : Form)
+    → Emits 1 sites ⊥ ⊥ ⊥
         ([ 1, 1, 1, 1, 1, 1 ] ++ widths)
         16 [] stored-size.body
         (stored form).code
         []
-stored-emits id inner checked =
+stored-emits checked =
     checks added-word (worded (positive omega omega λ last. absurd omega))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
       (byte omega) refl omega omega omega
@@ -145,8 +145,8 @@ stored-emits id inner checked =
             (checks added-word (copied refl (one-get (byte omega) no-gets))
               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
               (byte omega) (byte omega) refl omega omega omega
-              (returns (copied refl (one-get (byte omega) no-gets)))))))
-stored-emits id inner reduced =
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))
+stored-emits reduced =
     checks added-word (worded (positive omega omega λ last. absurd omega))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
       (byte omega) refl omega omega omega
@@ -159,29 +159,31 @@ stored-emits id inner reduced =
             (checks added-word (copied refl (one-get (byte omega) no-gets))
               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
               (byte omega) (byte omega) refl omega omega omega
-              (returns (copied refl (one-get (byte omega) no-gets)))))))
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))
 
-bound-emits : (id : FunctionId) (inner : ℕ)
+bound-emits : {maps : MapSites} (context : Running) (id : FunctionId) (inner : ℕ)
     → inner < 128
-    → Emits
-        (Linked id inner)
+    → Emits 1
+        (CallSite context (Linked id inner), maps)
         ⊥ ⊥ ⊥
         (1 ∷ 1 ∷ widths)
         12 []
         (compress-bound id).body
         (bound inner).code
         []
-bound-emits id inner small =
+bound-emits ctx id inner small =
     calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte small)
-      (byte omega) refl omega (refl, refl, refl)
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (place-one no-sets (byte omega)) refl omega (monomorphic ctx)
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 table :
     (m : Module) (program : Program) (platform : Platform) (id : FunctionId) (inner : ℕ)
     (st : Store) (built : program.declarations.target ≡ wasm_js)
     → program.functions id ≡ some stored-size
     → (form : Form) → Callee m inner unary (stored form)
-    → Table program platform built
+    → Table program
+        (platform, 0)
+        built
         (Linked id inner)
         (λ s _. s ≡ st)
         ⊥
@@ -192,14 +194,18 @@ table :
         ⊥
         (λ may. absurd may)
         λ may. absurd may
-table m program platform id inner st built has form found f position sizes link = (stored-size,
-    unary, stored form, [], [ 1, 1, 1, 1, 1 ] ++ widths, ap program.functions link.0 ∙ has, refl,
-    subst (λ i. Callee m i unary (stored form)) (sym link.1) found, refl, omega (ap total link.2),
-    subst
-      (λ s.
-        Emits (Linked id inner) ⊥ ⊥ ⊥ (s ++ ([ 1, 1, 1, 1, 1 ] ++ widths))
-          (total s + length (zeros (stored form).locals)) [] stored-size.body (stored form).code [])
-      (sym link.2) (stored-emits id inner form))
+table m program platform id inner st built has form found f position sizes width link =
+    (stored-size, unary, stored form, [], [ 1, 1, 1, 1, 1 ] ++ widths,
+      ap program.functions link.0 ∙ has,
+      subst (λ i. Callee m i unary (stored form)) (sym link.1) found, sym link.4,
+      omega (ap total link.2),
+      λ context _.
+        subst
+          (λ s.
+            Emits 1 (CallSite context (Linked id inner), _) ⊥ ⊥ ⊥
+              (s ++ ([ 1, 1, 1, 1, 1 ] ++ widths)) (total s + length (zeros (stored form).locals))
+              [] stored-size.body (stored form).code [])
+          (sym link.2) (stored-emits form))
 
 abbrev heap : ℕ → List ℕ → Store
 heap cursor memory = record { globals = [ 16777216, cursor ]; memory = memory }
@@ -217,38 +223,39 @@ reset m body inner x cursor memory small found =
       step (global-set (byte omega) omega)
         (step (plain (get-local (byte omega) refl)) (step (call (byte small) found omega) here)))
 
-abbrev pub Refines : Module → Type 1
-Refines m =
+abbrev BodyRefines : Module → Type 1
+BodyRefines m =
     (program : Program) (platform : Platform) (ctx : Running) (id : FunctionId) (argument v : Value)
     (x cursor steps : ℕ) (memory : List ℕ) (mem mem' : Memory)
     → program.declarations.target ≡ wasm_js
     → Aimed ctx
     → program.functions id ≡ some stored-size
     → word argument ≡ some x
-    → Ends program platform steps mem (run_function ctx (compress-bound id) [ argument ]) mem' v
+    → Ends program (platform, 0) steps mem (run_function ctx (compress-bound id) [ argument ]) mem'
+        v
     → (n budget : ℕ) × (word v ≡ some n)
       × Invocation m name [ x ] budget (heap cursor memory) [ n ] (heap 1280 memory)
 
-pub refines : (m : Module) (entry body inner : ℕ) (form : Form)
+refines : (m : Module) (entry body inner : ℕ) (form : Form)
     → Exported m.exports name entry
     → Callee m entry unary (wrapper body)
     → body < 128
     → Callee m body unary (bound inner)
     → inner < 128
     → Callee m inner unary (stored form)
-    → Refines m
+    → BodyRefines m
 refines m entry body inner form exported wrap small outer fits found program platform ctx id
       argument v x cursor steps memory mem mem' built aimed has is run =
     let st = heap 1280 memory in
     let landed =
-      function-returns program platform ctx aimed {m = m} (λ s _. s ≡ st) ⊥ (λ may. absurd may) ⊥
-        (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
+      function-returns program (platform, 0) ctx aimed {m = m} (λ s _. s ≡ st) ⊥ (λ may. absurd may)
+        ⊥ (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
         {ls = x ∷ zeros (bound inner).locals} {cs = [ frame 1 [ 11 ] [] [ x ] [] ]} {st = st}
         (compress-bound id) [ argument ] v (Linked id inner) steps
-        (links program platform built (Linked id inner) (λ s _. s ≡ st) ⊥ (λ may. absurd may) ⊥
+        (links program (platform, 0) built (Linked id inner) (λ s _. s ≡ st) ⊥ (λ may. absurd may) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           (table m program platform id inner st built has form found) steps)
-        omega (bound-emits id inner fits)
+        omega (bound-emits ctx id inner fits)
         (passed-at (one-passed (word-words argument x is) refl refl none-passed) (1 ∷ widths)
           (zeros (bound inner).locals))
         refl run in
@@ -268,6 +275,66 @@ bytes-equal = List-discrete compare_numbers
 
 abbrev codes : Discrete Code
 codes = hlevel (scalars, bytes-equal)
+
+abbrev ty : Discrete Ty
+ty = hlevel compare_numbers
+
+abbrev types : Discrete (List Ty)
+types = List-discrete ty
+
+abbrev terms : Discrete (List Term)
+terms = List-discrete (hlevel (compare_numbers, bytes-equal))
+
+abbrev operand : Discrete Operand
+operand = hlevel compare_numbers
+
+abbrev operands : Discrete (List Operand)
+operands = List-discrete operand
+
+abbrev arguments : Discrete (List GenericArg)
+arguments = List-discrete (hlevel compare_numbers)
+
+abbrev equal : {A : Type 0} → Discrete A → (x y : A) → Option (x ≡ y)
+equal compare x y = elim (compare x y) [ yes same ↦ some same | no _ ↦ none ]
+
+abbrev reference : Discrete FunctionRef
+reference = hlevel (compare_numbers, arguments)
+
+abbrev operation : Discrete BinaryOp
+operation = hlevel
+
+abbrev generics : Discrete Generics
+generics = hlevel (compare_numbers, terms)
+
+abbrev statement : (s t : Statement) → Option (s ≡ t)
+statement (return x) (return y) = bind (equal operand x y) λ e. some (ap return e)
+statement (invoke x f a) (invoke y g b) = bind (equal compare_numbers x y) λ l.
+    bind (equal reference f g)
+      λ r. bind (equal operands a b) λ p. some λ i. invoke (l i) (r i) (p i)
+statement (assign x (binary f a l r)) (assign y (binary g b u v)) =
+    bind (equal compare_numbers x y) λ d. bind (equal operation f g) λ op. bind (equal ty a b) λ t.
+      bind (equal operand l u) λ left.
+        bind (equal operand r v)
+          λ right. some λ i. assign (d i) (binary (op i) (t i) (left i) (right i))
+statement _ _ = none
+
+abbrev statements : (s t : Body) → Option (s ≡ t)
+statements skip skip = some refl
+statements (s ⨾ ss) (t ⨾ ts) =
+    bind (statement s t) λ e. bind (statements ss ts) λ p. some λ i. e i ⨾ p i
+statements _ _ = none
+
+abbrev matches : (f g : Function) → Option (f ≡ g)
+matches f g = bind (equal generics f.generics g.generics) λ gs.
+    bind (equal types f.parameters g.parameters) λ ps. bind (equal ty f.result g.result) λ r.
+      bind (equal types f.variables g.variables) λ vs. bind (statements f.body g.body) λ b.
+        some λ i. record {
+          generics = gs i;
+          parameters = ps i;
+          result = r i;
+          variables = vs i;
+          body = b i;
+        }
 
 abbrev witness : {A : Type 0} (v : Option A) → Option ((x : A) × (v ≡ some x))
 witness none = none
@@ -321,7 +388,7 @@ arithmetic m i = bind (lookup m i) λ c. elim (codes c.0 (stored checked)) [
   ]
 ]
 
-abbrev Certificate : Module → Type 0
+abbrev pub Certificate : Module → Type 0
 Certificate m =
     (entry body inner : ℕ) × (form : Form) × Exported m.exports name entry
     × Callee m entry unary (wrapper body)
@@ -335,20 +402,58 @@ inspect m = bind (resolve m.exports) λ e. bind (caller m e.0 8 wrapper) λ w.
     bind (caller m w.0 3 bound)
       λ b. bind (arithmetic m b.0) λ a. some (e.0, w.0, b.0, a.0, e.1, w.2, w.1, b.2, b.1, a.1)
 
-unfoldable pub check : (m : Module) → Option (Refines m)
-check m = elim (inspect m) [
-  | none ↦ none
-  | some c ↦ some (refines m c.0 c.1 c.2 c.3 c.4 c.5 c.6 c.7 c.8 c.9)
-]
+abbrev direct : Body → Option FunctionId
+direct (invoke _ (named id []) _ ⨾ _) = some id
+direct _ = none
 
-unfoldable pub verified : (bytes : List ℕ) (m : Module)
-    → Decodes bytes m
-    → Valid m
-    → Option ((parsed : Module) × Decodes bytes parsed × Valid parsed × Refines parsed)
-verified bytes m parsed-ok valid = elim (check m) [
-  | none ↦ none
-  | some proof ↦ some (m, parsed-ok, valid, proof)
-]
+mod _ (program : Program) (root : FunctionId) where
+  abbrev pub Source : Type 0
+  Source =
+      (id : FunctionId) × (program.functions root ≡ some (compress-bound id))
+      × (program.functions id ≡ some stored-size)
+
+  abbrev source : Option Source
+  source = bind (witness (program.functions root)) λ f. bind (direct f.0.body) λ id.
+      bind (matches f.0 (compress-bound id)) λ outer. bind (witness (program.functions id)) λ g.
+        bind (matches g.0 stored-size) λ inner. some (id, f.1 ∙ ap some outer, g.1 ∙ ap some inner)
+
+  abbrev start : Value → Request
+  start argument = request (record { id = root; generic_args = [] }) [ argument ] (scalar (int u32))
+
+  abbrev pub Refines : Module → Type 1
+  Refines m =
+      (argument v : Value) (x cursor steps : ℕ) (memory : List ℕ) (mem mem' : Memory)
+      → program.declarations.target ≡ wasm_js
+      → word argument ≡ some x
+      → Ends program (wasm_js, 0) steps mem (enter program (start argument)) mem' v
+      → (n budget : ℕ) × (word v ≡ some n)
+        × Invocation m name [ x ] budget (heap cursor memory) [ n ] (heap 1280 memory)
+
+  pub from-entry : (m : Module) → Source → Certificate m → Refines m
+  from-entry m src c argument v x cursor steps memory mem mem' built is run =
+      let proof = refines m c.0 c.1 c.2 c.3 c.4 c.5 c.6 c.7 c.8 c.9 in
+      let inside =
+        entered program (wasm_js, 0) built (compress-bound src.0) [ argument ] (scalar (int u32)) []
+          (subst
+            (λ f. Ends program (wasm_js, 0) steps mem (tree_for program f (start argument)) mem' v)
+            src.1 run) in
+      proof program wasm_js inside.0 src.0 argument v x cursor inside.2 memory mem mem' built
+        inside.1 src.2 is inside.4
+
+  unfoldable pub check : (m : Module) → Option (Refines m)
+  check m = elim source [
+    | none ↦ none
+    | some src ↦ elim (inspect m) [ none ↦ none | some c ↦ some (from-entry m src c) ]
+  ]
+
+  unfoldable pub verified : (bytes : List ℕ) (m : Module)
+      → Decodes bytes m
+      → Valid m
+      → Option ((parsed : Module) × Decodes bytes parsed × Valid parsed × Refines parsed)
+  verified bytes m parsed-ok valid = elim (check m) [
+    | none ↦ none
+    | some proof ↦ some (m, parsed-ok, valid, proof)
+  ]
 
 abbrev fixture : Code → Code → Code → Module
 fixture w b a = record {
@@ -364,20 +469,48 @@ fixture w b a = record {
   segments = [];
 }
 
-abbrev accepts : (m : Module) → Bool
-accepts m = elim (check m) [ none ↦ false | some _ ↦ true ]
+abbrev sample : Function → Function → Program
+sample outer inner = record {
+  declarations = record {
+    target = wasm_js;
+    limits = record { max_type_depth = 128 };
+    types = λ _. none;
+    impls = λ _. none;
+    any_trait = 0;
+    thread_locals = λ _. none;
+  };
+  functions = get_elem? [ outer, inner ];
+  statics = [];
+  system_calls = λ _. none;
+  foreign = no_foreign_code;
+}
+
+abbrev accepts : Program → FunctionId → Module → Bool
+accepts p id m = elim (check p id m) [ none ↦ false | some _ ↦ true ]
 
 abbrev changed : Code → ℕ → ℕ → Code
 changed c offset value = record { locals = c.locals; code = set c.code offset value }
 
 abbrev results : Form → ℕ → List Bool
-results form multiplier = [ accepts (fixture (wrapper 1) (bound 0) (stored form)),
-    accepts (fixture (changed (wrapper 1) 1 129) (bound 0) (stored form)),
-    accepts (fixture (wrapper 1) (bound 1) (stored form)),
-    accepts (fixture (wrapper 1) (bound 0) (changed (stored form) multiplier 4)) ]
+results form multiplier =
+    let run = accepts (sample (compress-bound 1) stored-size) 0 in
+    [ run (fixture (wrapper 1) (bound 0) (stored form)),
+      run (fixture (changed (wrapper 1) 1 129) (bound 0) (stored form)),
+      run (fixture (wrapper 1) (bound 1) (stored form)),
+      run (fixture (wrapper 1) (bound 0) (changed (stored form) multiplier 4)) ]
+
+abbrev mismatched : List Bool
+mismatched =
+    let m = fixture (wrapper 1) (bound 0) (stored checked) in
+    let f = compress-bound 1 in
+    let changed = record stored-size { body = return (copy 0) ⨾ skip } in
+    [ accepts (sample f stored-size) 1 m, accepts (sample (compress-bound 2) stored-size) 0 m,
+      accepts (sample f changed) 0 m,
+      accepts (sample (record f { result = unit }) stored-size) 0 m ]
 
 pub verdicts :
     (results checked 56 ≡ [ true, false, false, false ])
     × (results reduced 40 ≡ [ true, false, false, false ])
+    × (mismatched ≡ [ false, false, false, false ])
 unfolding check List-discrete
-verdicts = (refl, refl)
+verdicts = (refl, refl, refl)

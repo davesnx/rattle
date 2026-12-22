@@ -4,22 +4,24 @@
 -- A tree that returns: what its memory operations answer, what its calls return, and the memory
 -- that it leaves. The number counts its steps, and a round of a loop takes one.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleDenotation.Operations use
     Builtin, BuiltinAnswer, Call, Invocation, Op, Room, abort, on_memory, on_world, plain, reserve
 from RattleDenotation.Program use Program, enter
 from RattleLanguage.Bytes use Bytes
-from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, free_stack, load, store
+from RattleLanguage.MemoryOp use
+    MemoryAnswer, MemoryOp, allocate_stack, free_stack, load, map_pages, store
 from RattleLanguage.Syntax use AbortKind
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use Pointer, Value
 from RattleMemory.Memory use
-    Memory, MemoryChoice, deallocate, is_stack, load_bytes, perform_memory, store_bytes
+    Block, Memory, MemoryChoice, deallocate, is_stack, load_bytes, perform_memory, store_bytes
 use RattleMemory.Result
 from RattleMemory.Result use Result, done, impossible, undefined
 from RattleTrees.Node use Choice, Node, choose, fault, fin, op, ret, ω, ◌⊕◌
 from RattleTrees.Proofs.Tree use fault-bind, pure-bind, root-bind, root-node, trigger-bind
 from RattleTrees.Tree use Tree, node, pure, root, step, trigger, ◌>>=◌
+from native.List use drop
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
@@ -60,15 +62,42 @@ Placed mem (allocate_stack size align) address =
     (address + reserved-for size + used mem ≡ stack-top) × (64 ≤ address)
 Placed mem _ _ = Unit {0}
 
-mod _ (program : Program) (target : Target) where
+abbrev pub Platform : Type 0
+Platform = Target × ℕ
+
+abbrev pub heap-end : ℕ → ℕ → ℕ
+heap-end cursor size = cursor + (size + 65535) / 65536
+
+abbrev pub Request : ℕ → ℕ → Type 0
+Request cursor size = (0 < size) × (size ≤ 536870912) × (heap-end cursor size ≤ 8192)
+
+abbrev pub cost : Block → ℕ
+cost b = cond (is_stack b.kind) 0 ((b.addresses.size + 65535) / 65536)
+
+abbrev pub consumed : Memory → ℕ
+consumed [] = 0
+consumed (b ∷ rest) = cost b + consumed rest
+
+abbrev pub cursor : Memory → ℕ
+cursor mem = 1280 + consumed (drop 2 mem)
+
+abbrev pub Matches : ℕ → Memory → ℕ → Option ℕ → Type 0
+Matches initial mem size none = Request (cursor mem) size → initial < heap-end (cursor mem) size
+Matches initial mem size (some address) = Request (cursor mem) size × (address ≡ cursor mem * 65536)
+
+abbrev pub Compatible : Platform → Memory → (o : MemoryOp) → MemoryChoice o → Type 0
+Compatible platform mem (map_pages n) choice = Matches platform.1 mem n choice
+Compatible platform mem o choice = Placed mem o choice
+
+mod _ (program : Program) (target : Platform) where
   -- What an operation other than a call answers, and the memory after it.
   -- ponytail: only stack reservations and memory operations; the rest need the machine's world.
   pub data Answers : Memory → (b : Builtin) → BuiltinAnswer b → Memory → Type 0 where
     reserved : {mem : Memory} {room : _} → Answers mem (reserve room) tt mem
     performed :
         {mem mid : Memory} (o : MemoryOp) (choice : MemoryChoice o) (answer : MemoryAnswer o)
-        → Placed mem o choice
-        → perform_memory target o choice mem ≡ done (answer, mid)
+        → Compatible target mem o choice
+        → perform_memory target.0 o choice mem ≡ done (answer, mid)
         → Answers mem (on_memory o) answer mid
 
   pub data Finishes : (A : Type 0) → ℕ → Memory → Shape A → Memory → A → Type 1 where
@@ -93,7 +122,7 @@ mod _ (program : Program) (target : Target) where
   abbrev pub Ends : {A : Type 0} → ℕ → Memory → Running A → Memory → A → Type 1
   Ends {A} n mem t mem' a = Finishes A n mem (root t) mem' a
 
-mod _ {program : Program} {target : Target} where
+mod _ {program : Program} {target : Platform} where
   to : {A : Type 0} {n : ℕ} {mem mem' : Memory} {a : A} {s s' : Shape A}
       → s ≡ s'
       → Finishes program target A n mem s mem' a
@@ -364,7 +393,7 @@ mod _ {program : Program} {target : Target} where
       {mem mid : Memory} (pointer : Pointer) (size align : ℕ) (answer : Bytes)
       (found : Result Bytes)
       → load_bytes mem pointer size align ≡ found
-      → perform_memory target (load pointer size align) tt mem ≡ done (answer, mid)
+      → perform_memory target.0 (load pointer size align) tt mem ≡ done (answer, mid)
       → (load_bytes mem pointer size align ≡ done answer) × (mid ≡ mem)
   read-back {mem = mem} {mid = mid} pointer size align answer (done bytes) e did =
       let left : Bytes × Memory = (bytes, mem) in
@@ -427,7 +456,7 @@ mod _ {program : Program} {target : Target} where
       {mem mid : Memory} (pointer : Pointer) (size align : ℕ) (bytes : Bytes)
       (found : Result Memory)
       → store_bytes mem pointer size align bytes ≡ found
-      → perform_memory target (store pointer size align bytes) tt mem ≡ done (tt, mid)
+      → perform_memory target.0 (store pointer size align bytes) tt mem ≡ done (tt, mid)
       → store_bytes mem pointer size align bytes ≡ done mid
   wrote-back {mid = mid} pointer size align bytes (done changed) e did =
       let left : Unit {0} × Memory = (tt, changed) in
@@ -491,7 +520,7 @@ mod _ {program : Program} {target : Target} where
       → s ≡ op (inl (on_memory (allocate_stack size align))) k
       → (address : ℕ) × (pointer : Pointer) × (mid : Memory) × (j : ℕ) × (suc j ≡ n)
         × Placed mem (allocate_stack size align) address
-        × (perform_memory target (allocate_stack size align) address mem ≡ done (pointer, mid))
+        × (perform_memory target.0 (allocate_stack size align) address mem ≡ done (pointer, mid))
         × Ends program target j mid (k pointer) mem' b
   at-allocate _ now size align k e = absurd (cc (ap allocates e))
   at-allocate _ (later f more) size align k e = absurd (cc (ap allocates e))
@@ -506,7 +535,7 @@ mod _ {program : Program} {target : Target} where
         subst
           (λ q.
             Placed mem (allocate_stack q.0 q.1) choice
-            × (perform_memory target (allocate_stack q.0 q.1) choice mem ≡ done (answer, mid))
+            × (perform_memory target.0 (allocate_stack q.0 q.1) choice mem ≡ done (answer, mid))
             × Finishes program target A n mid (root (q.2 answer)) mem' b)
           same (put, did, more) in
       (choice, answer, mid, n, refl, moved.0, moved.1, moved.2)
@@ -520,11 +549,53 @@ mod _ {program : Program} {target : Target} where
       → Ends program target n mem (node (op (inl (on_memory (allocate_stack size align))) k)) mem' b
       → (address : ℕ) × (pointer : Pointer) × (mid : Memory) × (j : ℕ) × (suc j ≡ n)
         × Placed mem (allocate_stack size align) address
-        × (perform_memory target (allocate_stack size align) address mem ≡ done (pointer, mid))
+        × (perform_memory target.0 (allocate_stack size align) address mem ≡ done (pointer, mid))
         × Ends program target j mid (k pointer) mem' b
   allocate-ends {A} size align k ends =
       let shape : Shape A = op (inl (on_memory (allocate_stack size align))) k in
       at-allocate _ ends size align k (root-node shape)
+
+  abbrev maps : {A : Type 0} → Shape A → Option (ℕ × (Option Pointer → Running A))
+  maps (op (inl (on_world (plain (map_pages size)))) f) = some (size, f)
+  maps _ = none
+
+  at-map : {A : Type 0} {n : ℕ} {mem mem' : Memory} {b : A} (s : Shape A)
+      → Finishes program target A n mem s mem' b
+      → (size : ℕ) (k : Option Pointer → Running A) → s ≡ op (inl (on_memory (map_pages size))) k
+      → (choice : Option ℕ) × (answer : Option Pointer) × (mid : Memory) × (j : ℕ) × (suc j ≡ n)
+        × Matches target.1 mem size choice
+        × (perform_memory target.0 (map_pages size) choice mem ≡ done (answer, mid))
+        × Ends program target j mid (k answer) mem' b
+  at-map _ now size k e = absurd (cc (ap maps e))
+  at-map _ (later f more) size k e = absurd (cc (ap maps e))
+  at-map _ (acts _ f _ reserved more) size k e = absurd (cc (ap maps e))
+  at-map {A} {mem = mem} {mem' = mem'} {b = b} _
+        (acts {n = n} {mid = mid} _ f _ (performed (map_pages s) choice answer put did) more) size k
+        e =
+      let left : ℕ × (Option Pointer → Running A) = (s, f) in
+      let right : ℕ × (Option Pointer → Running A) = (size, k) in
+      let same : left ≡ right = cc (ap maps e) in
+      let moved =
+        subst
+          (λ q.
+            Matches target.1 mem q.0 choice
+            × (perform_memory target.0 (map_pages q.0) choice mem ≡ done (answer, mid))
+            × Finishes program target A n mid (root (q.1 answer)) mem' b)
+          same (put, did, more) in
+      (choice, answer, mid, n, refl, moved.0, moved.1, moved.2)
+  at-map _ (acts _ f _ (performed _ choice answer put did) more) size k e = absurd (cc (ap maps e))
+  at-map _ (calls own f v sum first more) size k e = absurd (cc (ap maps e))
+
+  pub map-ends :
+      {A : Type 0} {n : ℕ} {mem mem' : Memory} {b : A} (size : ℕ) (k : Option Pointer → Running A)
+      → Ends program target n mem (node (op (inl (on_memory (map_pages size))) k)) mem' b
+      → (choice : Option ℕ) × (answer : Option Pointer) × (mid : Memory) × (j : ℕ) × (suc j ≡ n)
+        × Matches target.1 mem size choice
+        × (perform_memory target.0 (map_pages size) choice mem ≡ done (answer, mid))
+        × Ends program target j mid (k answer) mem' b
+  map-ends {A} size k ends =
+      let shape : Shape A = op (inl (on_memory (map_pages size))) k in
+      at-map _ ends size k (root-node shape)
 
   abbrev frees : {A : Type 0} → Shape A → Option (Pointer × ℕ × (Unit {0} → Running A))
   frees (op (inl (on_world (plain (free_stack pointer size)))) f) = some (pointer, size, f)

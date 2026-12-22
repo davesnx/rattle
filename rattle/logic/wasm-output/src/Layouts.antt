@@ -1,0 +1,349 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Options use bind, ◌>>=◌
+from RattleLanguage.Syntax use
+    Generics, Impl, Operand, Place as Path, Repr, TypeDefinition, bool, default_repr, deref,
+    field_of, generic, int, non_null, u32, u8
+from RattleLanguage.Target use wasm_js
+from RattleLanguage.Types use
+    Concrete, Declarations, GenericArgs, array_of, compare_numbers, instance_of, instantiate,
+    scalar, variants_of
+from RattleWasmOutput.Fill use Order
+from RattleWasmOutput.Operators use Aimed, Locates, Storage, layout-storage, member, root-place
+from RattleWasmOutput.Records use agree, supported
+from RattleWasmOutput.Rules use
+    Encodes, Readable, slice-decodes, slice-layout, token-decodes, token-layout
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+pub data Part : Type 0 where
+  part-order : Part
+  part-tokens : Part
+  part-address : Part
+  part-record : Part
+  part-scalar : Part
+  part-flag : Part
+  part-slice : Part
+  part-pointer : Part
+  part-length : Part
+
+abbrev project : Path → List ℕ → Path
+project p [] = p
+project p (i ∷ rest) = project (field_of p 0 i) rest
+
+abbrev pub reversed : ℕ → Bool
+reversed zero = true
+reversed (suc _) = false
+
+abbrev terminal-width : ℕ → ℕ
+terminal-width zero = 1
+terminal-width (suc n) = suc n
+
+abbrev pub record_widths : ℕ → ℕ → List ℕ
+record_widths last zero = []
+record_widths last (suc zero) = [ terminal-width last ]
+record_widths last (suc (suc n)) = 4 ∷ record_widths last (suc n)
+
+pub length-widths : (last n : ℕ) → length (record_widths last n) ≡ n
+length-widths last zero = refl
+length-widths last (suc zero) = refl
+length-widths last (suc (suc n)) = ap suc (length-widths last (suc n))
+
+abbrev pub offsets : ℕ → ℕ → List ℕ
+offsets offset zero = []
+offsets offset (suc n) = offset ∷ offsets (offset + 4) n
+
+abbrev pub path_of : Part → List ℕ
+path_of part-tokens = []
+path_of part-order = []
+path_of part-address = []
+path_of part-record = []
+path_of part-scalar = []
+path_of part-slice = []
+path_of part-flag = []
+path_of part-pointer = [ 0 ]
+path_of part-length = [ 1 ]
+
+abbrev pub field_type : Part → Concrete
+field_type part-tokens = scalar non_null
+field_type part-order = scalar non_null
+field_type part-address = scalar non_null
+field_type part-record = scalar non_null
+field_type part-scalar = scalar (int u32)
+field_type part-slice = scalar non_null
+field_type part-flag = scalar bool
+field_type part-pointer = scalar non_null
+field_type part-length = scalar (int u32)
+
+abbrev WordMember : Context → ℕ → ℕ → Part → ℕ → Type 0
+WordMember ctx root index part off =
+    (src : Operand)
+    → Locates ctx (project (field_of (deref src (generic root)) 0 index) (path_of part)) src
+        (field_type part) off
+
+abbrev pub Member : Context → ℕ → ℕ → Part → ℕ → Type 0
+Member ctx root index part-order off = Order ctx (generic root)
+Member ctx root index part-tokens off =
+    (src : Operand) → Readable ctx (deref src (generic root)) src 0 (offsets 0 6)
+Member ctx root index part-record off =
+    Storage (generic root) off 4 ctx
+    × ((src : Operand)
+        → Aimed ctx
+        → Encodes ctx (deref src (generic root)) src (reversed index)
+            (record_widths index (off / 4)))
+Member ctx root index part-slice off =
+    (src : Operand) → Readable ctx (field_of (deref src (generic root)) 0 index) src off [ 0, 4 ]
+Member ctx root index part off = WordMember ctx root index part off
+
+abbrev pub Layouts : Context → List (ℕ × ℕ × Part × ℕ) → Type 0
+Layouts ctx [] = Unit {0}
+Layouts ctx (h ∷ rest) = Member ctx h.0 h.1 h.2 h.3 × Layouts ctx rest
+
+abbrev found : {A : Type 0} (v : Option A) → Option ((x : A) × (v ≡ some x))
+found none = none
+found (some x) = some (x, refl)
+
+abbrev follow : (ctx : Context) (own : Concrete) (path : Operand → Path) (off : ℕ)
+    → ((src : Operand) → Locates ctx (path src) src own off)
+    → (steps : List ℕ)
+    → Option (
+        (v : Concrete) × (n : ℕ) × ((src : Operand)
+          → Locates ctx (project (path src) steps) src v n))
+follow ctx own path off base [] = some (own, off, base)
+follow ctx own path off base (i ∷ steps) = do
+  layout ← found (layout_of ctx.declarations own)
+  shape ← found (shape_of ctx.declarations own)
+  entry ← found (bind (get_elem? shape.0.variants 0) λ fields. get_elem? fields i)
+  variants ← found (variants_of ctx.declarations own)
+  field ← found (bind (get_elem? variants.0 0) λ fields. get_elem? fields i)
+  follow ctx field.0 (λ src. field_of (path src) 0 i) (off + entry.0.offset)
+      (λ src.
+        member {ctx = ctx} {place = path src} {src = src} {own = own} {field = field.0} {off = off}
+          {index = i} {layout = layout.0} {shape = shape.0} {entry = entry.0}
+          {variants = variants.0} (base src) layout.1 shape.1 entry.1 variants.1 field.1)
+      steps
+
+abbrev standard : (r : Repr) → Option (r ≡ default_repr)
+standard record { orders = []; discriminants = []; tag = none; align = suc zero; valid = none } =
+    some refl
+standard _ = none
+
+abbrev slice-types :
+    (ts : List (List Concrete)) → Option (ts ≡ [ [ scalar non_null, scalar (int u32) ] ])
+slice-types [ [ scalar non_null, scalar (int u32) ] ] = some refl
+slice-types _ = none
+
+abbrev positive-depth : (n : ℕ) → Option ((k : ℕ) × (n ≡ suc k))
+positive-depth (suc k) = some (k, refl)
+positive-depth zero = none
+
+abbrev confirm : (ctx : Context) (root index : ℕ) (part : Part) (off : ℕ) (v : Concrete)
+    → ((src : Operand)
+        → Locates ctx
+            (project (field_of (deref src (generic root)) 0 index) (path_of part))
+            src v off)
+    → Option (Member ctx root index part off)
+confirm ctx root index part-slice off (instance_of id args) at = do
+  depth ← positive-depth ctx.declarations.limits.max_type_depth
+  def ← found (ctx.declarations.types id)
+  repr ← standard def.0.repr
+  ts ← found (variants_of ctx.declarations (instance_of id args))
+  fields ← slice-types ts.0
+  some λ src. (instance_of id args, at src,
+      λ aimed.
+        let layout =
+          slice-layout ctx id args def.0 depth.0 depth.1 aimed def.1 repr (rw fields at ts.1) in
+        (layout.0, layout.1,
+          slice-decodes {layout = layout.0} (instance_of id args) layout.2 layout.3))
+confirm _ _ _ part-slice _ _ _ = none
+confirm _ _ _ part-scalar _ (scalar (int u32)) at = some at
+confirm _ _ _ part-length _ (scalar (int u32)) at = some at
+confirm _ _ _ part-pointer _ (scalar non_null) at = some at
+confirm _ _ _ part-address _ (scalar non_null) at = some at
+confirm _ _ _ part-flag _ (scalar bool) at = some at
+confirm _ _ _ _ _ _ _ = none
+
+abbrev same-words : (xs ys : List ℕ) → Option (xs ≡ ys)
+same-words [] [] = some refl
+same-words (x ∷ xs) (y ∷ ys) = do
+  eq ← agree x y
+  later ← same-words xs ys
+  some (rw (eq, later) refl)
+same-words _ _ = none
+
+abbrev check-record : (ctx : Context) (root index off : ℕ)
+    → Aimed ctx
+    → Option (Member ctx root index part-record off)
+check-record ctx root index zero aimed = none
+check-record ctx root index (suc n) aimed = do
+  let off = suc n
+  own ← found (concrete ctx (generic root))
+  l ← found (layout_of ctx.declarations own.0)
+  size ← agree l.0.size off
+  align ← agree l.0.align 4
+  model ←
+      supported (reversed index) ctx aimed (suc ctx.declarations.limits.max_type_depth) own.0 l.0
+        l.1
+  equal ← same-words model.0 (record_widths index (off / 4))
+  let storage =
+      layout-storage {context = ctx} {ty = generic root} {own = own.0} {layout = l.0} own.1 l.1
+  some (rw (size, align) at storage,
+      λ src _. (own.0, root-place {ctx = ctx} {ty = generic root} {own = own.0} {src = src} own.1,
+        l.0, l.1, omega size, λ v ws b w e. rw (← equal) (model.2 v ws b w e).1))
+
+pub transport-member : (ctx : Context) (root index off : ℕ)
+    → Member
+        (record ctx { declarations = record ctx.declarations { target = wasm_js } })
+        root index part-record off
+    → Member ctx root index part-record off
+transport-member ctx root index off has =
+    let known = λ (aimed : Aimed ctx).
+      subst
+        (λ t.
+          Member (record ctx { declarations = record ctx.declarations { target = t } }) root index
+            part-record off)
+        (sym aimed) has in
+    (λ aimed. (known aimed).0 aimed, λ src aimed. (known aimed).1 src aimed)
+
+abbrev token-types : (ts : List (List Concrete))
+    → Option (
+        (x y : ℕ) × (xs ys : GenericArgs) × (ts ≡ [
+          [ scalar (int u32), instance_of x xs, instance_of y ys, scalar (int u32) ],
+        ]))
+token-types [ [ scalar (int u32), instance_of x xs, instance_of y ys, scalar (int u32) ] ] =
+    some (x, y, xs, ys, refl)
+token-types _ = none
+
+abbrev check-tokens : (ctx : Context) (root index off : ℕ) (ty : Concrete)
+    → concrete ctx (generic root) ≡ some ty
+    → Option (Member ctx root index part-tokens off)
+check-tokens ctx root index off (instance_of id args) has = do
+  depth ← positive-depth ctx.declarations.limits.max_type_depth
+  deep ← positive-depth depth.0
+  def ← found (ctx.declarations.types id)
+  repr ← standard def.0.repr
+  shape ← found (variants_of ctx.declarations (instance_of id args))
+  pair ← token-types shape.0
+  a ← found (ctx.declarations.types pair.0)
+  b ← found (ctx.declarations.types pair.1)
+  ra ← standard a.0.repr
+  rb ← standard b.0.repr
+  left ← found (variants_of ctx.declarations (instance_of pair.0 pair.2))
+  right ← found (variants_of ctx.declarations (instance_of pair.1 pair.3))
+  la ← slice-types left.0
+  lb ← slice-types right.0
+  some λ src. (instance_of id args,
+      root-place {ctx = ctx} {ty = generic root} {own = instance_of id args} {src = src} has,
+      λ aimed.
+        let layout =
+          token-layout ctx id pair.0 pair.1 args pair.2 pair.3 def.0 a.0 b.0 deep.0
+            (rw deep.1 at depth.1) aimed def.1 a.1 b.1 repr ra rb (rw pair.4 at shape.1)
+            (rw la at left.1) (rw lb at right.1) in
+        (layout.0, layout.1,
+          token-decodes {layout = layout.0} (instance_of id args) (instance_of pair.0 pair.2)
+            (instance_of pair.1 pair.3) layout.2 layout.3))
+check-tokens _ _ _ _ _ _ = none
+
+abbrev check-order : (ctx : Context) (root : ℕ) (ty : Concrete)
+    → concrete ctx (generic root) ≡ some ty
+    → Option (Order ctx (generic root))
+check-order ctx root (array_of (scalar (int u8)) n) has = do
+  size ← agree n 19
+  deep ← positive-depth ctx.declarations.limits.max_type_depth
+  some (rw size at has, deep)
+check-order _ _ _ _ = none
+
+abbrev check-one : (ctx : Context) (root index : ℕ) (part : Part) (off : ℕ)
+    → Option (Member ctx root index part off)
+check-one ctx root index part-order off = do
+  own ← found (concrete ctx (generic root))
+  check-order ctx root own.0 own.1
+check-one ctx root index part-tokens off = do
+  own ← found (concrete ctx (generic root))
+  check-tokens ctx root index off own.0 own.1
+check-one ctx root index part-record off = do
+  model ←
+      check-record (record ctx { declarations = record ctx.declarations { target = wasm_js } }) root
+        index off refl
+  some (transport-member ctx root index off model)
+check-one ctx root index part off = do
+  own ← found (concrete ctx (generic root))
+  at ←
+      follow ctx own.0 (λ src. deref src (generic root)) 0
+        (λ src. root-place {ctx = ctx} {ty = generic root} {own = own.0} {src = src} own.1)
+        (index ∷ path_of part)
+  field ← confirm ctx root index part at.1 at.0 at.2
+  elim (compare_numbers at.1 off) [ no _ ↦ none | yes equal ↦ some (rw equal at field) ]
+
+abbrev pub check-layouts :
+    (ctx : Context) (fields : List (ℕ × ℕ × Part × ℕ)) → Option (Layouts ctx fields)
+check-layouts ctx [] = some tt
+check-layouts ctx (h ∷ rest) = do
+  field ← check-one ctx h.0 h.1 h.2 h.3
+  more ← check-layouts ctx rest
+  some (field, more)
+
+abbrev lookup : {A : Type 0} → List (ℕ × A) → ℕ → Option A
+lookup [] _ = none
+lookup (x ∷ xs) i = elim (compare_numbers x.0 i) [ yes _ ↦ some x.1 | no _ ↦ lookup xs i ]
+
+abbrev pub declarations : ℕ → List (ℕ × TypeDefinition) → List (ℕ × Impl) → Declarations
+declarations depth types impls = record {
+  target = wasm_js;
+  limits = record { max_type_depth = depth };
+  types = lookup types;
+  impls = lookup impls;
+  any_trait = 0;
+  thread_locals = λ _. none;
+}
+
+abbrev pub descriptor : ℕ → ℕ → Part → ℕ → ℕ × ℕ × Part × ℕ
+descriptor root index part offset = (root, index, part, offset)
+
+abbrev pub accepts : Context → List (ℕ × ℕ × Part × ℕ) → Bool
+accepts ctx fields = elim (check-layouts ctx fields) [ none ↦ false | some _ ↦ true ]
+
+abbrev pub Valid : Declarations → Generics → List Concrete → List (ℕ × ℕ × Part × ℕ) → Type 0
+Valid d g args fields =
+    (bind (instantiate d g args)
+      λ env. some (accepts (record { declarations = d; environment = env }) fields))
+    ≡ some true
+
+pub checked :
+    (d : Declarations) (g : Generics) (args : List Concrete) (fields : List (ℕ × ℕ × Part × ℕ))
+    → Valid d g args fields
+    → (ctx : Context)
+    → bind (instantiate d g args) (λ env. some (record { declarations = d; environment = env }))
+      ≡ some ctx
+    → Layouts ctx fields
+checked d g args fields valid ctx built = go (instantiate d g args) built valid
+  where
+    at : (c : Context) → accepts c fields ≡ true → Layouts c fields
+    at c accepted =
+        elim (check-layouts c fields)
+            as (λ result.
+              (elim result [ none ↦ false | some _ ↦ true ]) ≡ true → Layouts c fields) [
+                | none ↦ λ e. absurd (cc e)
+                | some proof ↦ λ _. proof
+              ]
+          accepted
+
+    go : (env : Option (List (Option Concrete)))
+        → bind env (λ e. some (record { declarations = d; environment = e })) ≡ some ctx
+        → bind env (λ e. some (accepts (record { declarations = d; environment = e }) fields))
+          ≡ some true
+        → Layouts ctx fields
+    go none e _ = absurd (cc e)
+    go (some env) built valid =
+        let c : Context = record { declarations = d; environment = env } in
+        rw (← some-injective c ctx built) (at c (some-injective (accepts c fields) true valid))
+
+pub confirmed : {x : Option Bool} → x ≡ x
+confirmed = refl

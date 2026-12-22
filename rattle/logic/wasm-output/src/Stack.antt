@@ -5,22 +5,31 @@
 -- are in linear memory at the block's addresses, and the stack pointer is under the live stack
 -- blocks.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from RattleLanguage.Bytes use Bytes, from_offset, in_range, is_inside, overlap, overwrite, range
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Bytes use
+    Bytes, digits, from_offset, in_range, is_inside, overlap, overwrite, range, read_digits
+from RattleLanguage.MemoryOp use map_pages
 from RattleLanguage.Options use all, any
 from RattleLanguage.Target use Target, address_space
-from RattleLanguage.Value use Pointer, Provenance, byte, uninit
+from RattleLanguage.Value use Byte, Pointer, Provenance, byte, no_provenance, uninit
 from RattleMemory.Memory use
-    Block, Memory, access, block_id, deallocate, is_clear_of, is_stack, load_bytes, new_block,
-    pointer_into, stack, store_bytes, write_block
+    Block, Memory, access, allocate, block_id, deallocate, is_clear_of, is_stack, load_bytes,
+    new_block, pages, perform_memory, pointer_into, stack, store_bytes, write_block
 from RattleMemory.Proofs.Memory use is_clear
-from RattleMemory.Result use Result, assume, done, require, required, ◌>>=◌, ◌>>◌
-from RattleWasm.Machine use Store, fill-of
-from RattleWasmOutput.Host use Bytewise, there
-from RattleWasmOutput.Rules use Backs, Fills, Keeps, Releases, Reserves, StackOps
-from RattleWasmOutput.Runs use reserved-for, stack-top, used
+from RattleMemory.Result use
+    Result, assume, done, impossible, require, required, undefined, ◌>>=◌, ◌>>◌
+from RattleWasm.Machine use Store, blank, bytes-of, copy-of, fill-of, little, pages as page-count
+from RattleWasmOutput.Host use Bytewise, buffer, cell, host-memory, passed-buffer, there
+from RattleWasmOutput.Rules use
+    Backs, Copies, Fills, Keeps, ReadsDigits, Releases, Reserves, StackOps, WritesDigits,
+    WritesRecord, replace-bytes
+from RattleWasmOutput.Runs use
+    Matches, Request, consumed, cost, cursor as next-page, heap-end, reserved-for, stack-top, used
 from native.Bool use eqb, ltb
-from native.List use drop, get_elem?, length, set, take
+from native.Decide use dec_le
+from native.List use
+    drop, elements, get_elem?, get_elem?-eq-get_or, length, lengths, set, take, take-append-drop
+from native.Nat use pow-suc
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -89,25 +98,31 @@ holds : {B : Type 0} (c : Bool) (r : Result B) (out : B)
 holds true r out e = (refl, e)
 holds false r out e = absurd (cc e)
 
--- A load of one byte that went well read a live block.
-loaded-from : (mem : Memory) (pointer : Pointer) (bytes : Bytes)
-    → load_bytes mem pointer 1 1 ≡ done bytes
+loaded-from : (mem : Memory) (pointer : Pointer) (size : ℕ) (bytes : Bytes)
+    → 0 < size
+    → load_bytes mem pointer size 1 ≡ done bytes
     → (id : ℕ) × (block : Block) × (get_elem? mem id ≡ some block)
       × (block.live ≡ true)
-      × (is_inside (range pointer.address 1) block.addresses ≡ true)
-      × (bytes 0 ≡ block.contents pointer.address)
-loaded-from mem pointer bytes e =
+      × (is_inside (range pointer.address size) block.addresses ≡ true)
+      × ((i : ℕ) → i < size → bytes i ≡ block.contents (pointer.address + i))
+loaded-from mem pointer size bytes positive e =
+    let nonempty : eqb size 0 ≡ false = grind in
+    let reads : (require (eqb (pointer.address % 1) 0)
+          >> (access mem pointer size >>= λ found. done (
+              overwrite (range 0 size) (from_offset pointer.address found.1.contents) λ _. uninit)))
+        ≡ done bytes =
+      rw nonempty at e in
     let found =
-      accessed mem pointer 1
+      accessed mem pointer size
         (λ found.
-          done (overwrite (range 0 1) (from_offset pointer.address found.1.contents) λ _. uninit))
-        bytes (holds _ _ bytes e).1 in
-    let same : pointer.address + 0 ≡ pointer.address = omega in
-    let read : overwrite (range 0 1) (from_offset pointer.address found.1.contents) (λ _. uninit)
+          done
+            (overwrite (range 0 size) (from_offset pointer.address found.1.contents) λ _. uninit))
+        bytes (holds _ _ bytes reads).1 in
+    let read : overwrite (range 0 size) (from_offset pointer.address found.1.contents) (λ _. uninit)
         ≡ bytes =
       cc found.6 in
     (found.0, found.1, found.3, found.4, found.5,
-      sym (ap (λ (f : Bytes). f 0) read) ∙ ap found.1.contents same)
+      λ i bound. sym (ap (λ (f : Bytes). f i) read) ∙ grind bound)
 
 stored-into : (mem mem' : Memory) (pointer : Pointer) (size : ℕ) (bytes : Bytes)
     → 0 < size
@@ -115,6 +130,7 @@ stored-into : (mem mem' : Memory) (pointer : Pointer) (size : ℕ) (bytes : Byte
     → (id : ℕ) × (block : Block) × (get_elem? mem id ≡ some block)
       × (block.live ≡ true)
       × (is_inside (range pointer.address size) block.addresses ≡ true)
+      × (block.writable ≡ true)
       × (mem' ≡ set mem id (record block {
         contents = overwrite (range pointer.address size) bytes block.contents;
       }))
@@ -127,8 +143,8 @@ stored-into mem mem' pointer size bytes positive e =
     let found =
       accessed mem pointer size (write_block mem pointer size bytes) mem'
         (holds _ _ mem' stores).1 in
-    (found.0, found.1, found.3, found.4, found.5,
-      sym (cc (holds found.1.writable _ mem' found.6).1))
+    let wrote = holds found.1.writable _ mem' found.6 in
+    (found.0, found.1, found.3, found.4, found.5, wrote.0, sym (cc wrote.1))
 
 freed-from : (mem mem' : Memory) (pointer : Pointer) (size : ℕ)
     → deallocate mem pointer size is_stack ≡ done mem'
@@ -159,19 +175,26 @@ set-get (h ∷ t) (suc i) (suc j) x y e = elim (set-get t i j x y e) [
   | inr miss ↦ inr (λ same. miss.0 omega, miss.1)
 ]
 
+abbrev Fits : ℕ → Block → Type 0
+Fits size b =
+    (b.addresses.start + b.addresses.size ≤ size)
+    × (b.addresses.start + b.addresses.size ≤ 536870912)
+    × (is_stack b.kind ≡ true → b.addresses.start + b.addresses.size ≤ stack-top)
+    × (is_stack b.kind ≡ false → stack-top ≤ b.addresses.start)
+
 -- Each live block is inside linear memory and has no holes, and each byte of it that is set is
 -- the byte of linear memory there.
+abbrev Holds : Store → Block → Type 0
+Holds st b =
+    Fits (length st.memory) b
+    × (b.holes ≡ [])
+    × ((a v : ℕ) (q : Provenance)
+        → in_range b.addresses a ≡ true
+        → b.contents a ≡ byte v q
+        → get_elem? st.memory a ≡ some v)
+
 abbrev Held : Store → Memory → Type 0
-Held st mem =
-    (id : ℕ) (b : Block)
-    → get_elem? mem id ≡ some b
-    → b.live ≡ true
-    → (b.addresses.start + b.addresses.size ≤ stack-top)
-      × (b.holes ≡ [])
-      × ((a v : ℕ) (q : Provenance)
-          → in_range b.addresses a ≡ true
-          → b.contents a ≡ byte v q
-          → get_elem? st.memory a ≡ some v)
+Held st mem = (id : ℕ) (b : Block) → get_elem? mem id ≡ some b → b.live ≡ true → Holds st b
 
 -- No two live blocks share an address.
 abbrev Apart : Memory → Type 0
@@ -188,23 +211,67 @@ Apart mem =
 
 -- The stack pointer is under the live stack blocks, the stack is inside linear memory, and the
 -- live blocks are in linear memory, apart.
-abbrev pub Stacked : Store → Memory → Type 0
-Stacked st mem =
-    (st.globals ≡ [ stack-top - used mem ])
+abbrev pub Stacked : List ℕ → Store → Memory → Type 0
+Stacked extra st mem =
+    (st.globals ≡ ((stack-top - used mem) ∷ extra))
     × (used mem ≤ stack-top)
     × (stack-top ≤ length st.memory)
     × Bytewise st
     × Held st mem
     × Apart mem
 
-pub stacked-backs : (st : Store) (mem : Memory) → Stacked st mem → Backs st mem
+abbrev pub buffers : Store → ℕ → ℕ → ℕ → ℕ → Memory
+buffers st p n q m = host-memory st p n ++ passed-buffer st q m
+
+abbrev pub Within : Store → ℕ → ℕ → Type 0
+Within st p n = (stack-top ≤ p) × (p + n ≤ length st.memory) × (p + n ≤ 83886080)
+
+abbrev pub Disjoint : ℕ → ℕ → ℕ → ℕ → Type 0
+Disjoint p n q m = (a : ℕ) → in_range (range p n) a ≡ true → in_range (range q m) a ≡ true → ⊥
+
+pub stacked-buffers : (st : Store) (p n q m : ℕ)
+    → st.globals ≡ [ stack-top, 1280 ]
+    → Bytewise st
+    → Within st p n
+    → Within st q m
+    → Disjoint p n q m
+    → Stacked [ 1280 ] st (buffers st p n q m)
+stacked-buffers st p n q m globals bytes input output disjoint =
+    (globals, omega, omega (input.0, input.1), bytes, held, apart)
+  where
+    found : {x y : Block} → some x ≡ some y → x ≡ y
+    found e = cc e
+
+    held : Held st (buffers st p n q m)
+    held zero b has live = subst (Holds st) (found has) ((input.1, omega input.2,
+          λ e. absurd (cc e), λ _. input.0),
+        refl,
+        λ a v prov inside is.
+          let got = there st.memory a (grind (inside, input.1)) in cc (got.1, got.2, is))
+    held (suc zero) b has live = subst (Holds st) (found has) ((output.1, omega output.2,
+          λ e. absurd (cc e), λ _. output.0),
+        refl,
+        λ a v prov inside is.
+          let got = there st.memory a (grind (inside, output.1)) in cc (got.1, got.2, is))
+    held (suc (suc i)) b has live = absurd (cc has)
+
+    apart : Apart (buffers st p n q m)
+    apart zero zero x y hx hy lx ly ne a ix iy = ne refl
+    apart zero (suc zero) x y hx hy lx ly ne a ix iy = disjoint a (cc (hx, ix)) (cc (hy, iy))
+    apart (suc zero) zero x y hx hy lx ly ne a ix iy = disjoint a (cc (hy, iy)) (cc (hx, ix))
+    apart (suc zero) (suc zero) x y hx hy lx ly ne a ix iy = ne refl
+    apart (suc (suc i)) j x y hx hy lx ly ne a ix iy = absurd (cc hx)
+    apart i (suc (suc j)) x y hx hy lx ly ne a ix iy = absurd (cc hy)
+
+pub stacked-backs :
+    {extra : List ℕ} (st : Store) (mem : Memory) → Stacked extra st mem → Backs st mem
 stacked-backs st mem good pointer bytes loaded b p first =
-    let from = loaded-from mem pointer bytes loaded in
+    let from = loaded-from mem pointer 1 bytes omega loaded in
     let held = good.4 from.0 from.1 from.2 from.3 in
     let within : in_range from.1.addresses pointer.address ≡ true = grind from.4 in
     let has : get_elem? st.memory pointer.address ≡ some b =
-      held.2 pointer.address b p within (sym from.5 ∙ first) in
-    let inside : pointer.address < length st.memory = grind (from.4, held.0, good.2) in
+      held.2 pointer.address b p within (grind (from.5 0 omega, first)) in
+    let inside : pointer.address < length st.memory = grind (from.4, held.0.0) in
     let found = there st.memory pointer.address inside in
     let same : found.0 ≡ b = cc (sym found.2 ∙ has) in
     (good.3 pointer.address b has, inside,
@@ -247,45 +314,54 @@ fill-at (h ∷ t) (suc a) n b zero fits = grind
 fill-at (h ∷ t) (suc a) n b (suc i) fits =
     let e : suc a + n ≡ suc (a + n) = omega in rw e (grind (fill-at t a n b i omega))
 
-pub stacked-fill : Fills Stacked
-stacked-fill st mem mem' pointer size b bytes good positive stored each small =
+stacked-write :
+    {extra : List ℕ} (st : Store) (mem mem' : Memory) (pointer : Pointer) (size : ℕ) (bytes : Bytes)
+    (lin : List ℕ)
+    → Stacked extra st mem
+    → 0 < size
+    → store_bytes mem pointer size 1 bytes ≡ done mem'
+    → (pointer.address + size ≤ length st.memory
+        → (length lin ≡ length st.memory)
+          × Bytewise (record st { memory = lin })
+          × ((a : ℕ)
+              → in_range (range pointer.address size) a ≡ false
+              → get_elem? lin a ≡ get_elem? st.memory a)
+          × ((a v : ℕ) (p : Provenance)
+              → in_range (range pointer.address size) a ≡ true
+              → bytes (a - pointer.address) ≡ byte v p
+              → get_elem? lin a ≡ some v))
+    → (pointer.address + size ≤ length st.memory) × Stacked extra (record st { memory = lin }) mem'
+stacked-write {extra} st mem mem' pointer size bytes lin good positive stored writes =
     let into = stored-into mem mem' pointer size bytes positive stored in
     let old = good.4 into.0 into.1 into.2 into.3 in
-    let inside : pointer.address + size ≤ length st.memory = grind (into.4, old.0, good.2) in
+    let inside : pointer.address + size ≤ length st.memory = grind (into.4, old.0.0) in
     let fresh : Block = record into.1 {
       contents = overwrite (range pointer.address size) bytes into.1.contents;
     } in
-    let lin : List ℕ = fill-of st.memory pointer.address b size in
-    let same-length = fill-length st.memory pointer.address size b inside in
-    let at = λ (a : ℕ). fill-at st.memory pointer.address size b a inside in
+    let effect = writes inside in
+    let same-length = effect.0 in
     let room = used-same mem into.0 into.1 fresh into.2 refl refl refl in
     let held : Held (record st { memory = lin }) (set mem into.0 fresh) = λ i x has live.
       elim (set-get mem into.0 i fresh x has) [
         | inl hit ↦
-            subst
-              (λ (z : Block).
-                (z.addresses.start + z.addresses.size ≤ stack-top)
-                × (z.holes ≡ [])
-                × ((a v : ℕ) (p : Provenance)
-                    → in_range z.addresses a ≡ true
-                    → z.contents a ≡ byte v p
-                    → get_elem? lin a ≡ some v))
-              (sym hit.1) (old.0, old.1,
+            subst (Holds (record st { memory = lin })) (sym hit.1)
+              (subst (λ n. Fits n fresh) (sym same-length) old.0, old.1,
                 λ a v p inr is.
-                  let on : in_range (range pointer.address size) a ≡ true → b ≡ v =
-                    λ yes. grind (yes, is, (each (a - pointer.address) (grind yes)).1) in
+                  let on : in_range (range pointer.address size) a ≡ true
+                      → get_elem? lin a ≡ some v =
+                    λ yes. effect.3 a v p yes (grind (yes, is)) in
                   let off : in_range (range pointer.address size) a ≡ false
                       → get_elem? st.memory a ≡ some v =
                     λ no. old.2 a v p inr (grind (no, is)) in
-                  grind (at a, on, off))
+                  grind (effect.2 a, on, off))
         | inr miss ↦
             let o = good.4 i x miss.1 live in
-            (o.0, o.1,
+            (subst (λ n. Fits n x) (sym same-length) o.0, o.1,
               λ a v p inr is.
                 let other : in_range (range pointer.address size) a ≡ true → ⊥ = λ same.
                   good.5 i into.0 x into.1 miss.1 into.2 live into.3 (λ e. miss.0 (sym e)) a inr
                     (grind (same, into.4)) in
-                grind (at a, other, o.2 a v p inr is))
+                effect.2 a (grind other) ∙ o.2 a v p inr is)
       ] in
     let origin : (i : ℕ) (x : Block)
         → get_elem? (set mem into.0 fresh) i ≡ some x
@@ -304,15 +380,66 @@ stacked-fill st mem mem' pointer size b bytes good positive stored each small =
         (subst (λ r. in_range r a ≡ true) (sym bx.3) ix)
         (subst (λ r. in_range r a ≡ true) (sym by.3) iy) in
     (omega inside,
-      subst (λ m. Stacked (record st { memory = lin }) m) (sym into.5)
-        (good.0 ∙ ap (λ u. [ stack-top - u ]) (sym room),
-          subst (λ u. u ≤ stack-top) (sym room) good.1, omega (same-length, good.2),
-          λ i c has.
-            let was : get_elem? st.memory i ≡ some c → c < 256 = good.3 i c in
-            grind (at i, has, was, small),
-          held, apart))
+      subst (λ m. Stacked extra (record st { memory = lin }) m) (sym into.6)
+        (good.0 ∙ ap (λ u. (stack-top - u) ∷ extra) (sym room),
+          subst (λ u. u ≤ stack-top) (sym room) good.1, omega (same-length, good.2), effect.1, held,
+          apart))
 
-pub stacked-keep : Keeps Stacked
+pub stacked-fill : {extra : List ℕ} → Fills (Stacked extra)
+stacked-fill st mem mem' pointer size b bytes good positive stored each small =
+    stacked-write st mem mem' pointer size bytes (fill-of st.memory pointer.address b size) good
+      positive stored
+      λ inside.
+        let at = λ (a : ℕ). fill-at st.memory pointer.address size b a inside in
+        (fill-length st.memory pointer.address size b inside,
+          λ i c has. grind (at i, has, good.3 i c, small), λ a no. grind (at a, no),
+          λ a v p yes is. grind (at a, yes, is, (each (a - pointer.address) (grind yes)).1))
+
+copy-at : (l : List ℕ) (to from n i : ℕ)
+    → to + n ≤ length l
+    → from + n ≤ length l
+    → get_elem? (copy-of l to from n) i
+      ≡ cond (in_range (range to n) i) (get_elem? l (from + (i - to))) (get_elem? l i)
+copy-at l to from n i dest src =
+    grind (lengths, elements, get_elem?-eq-get_or l 0, get_elem?-eq-get_or (copy-of l to from n) 0)
+
+empty-copy : (l : List ℕ) (to from : ℕ) → copy-of l to from 0 ≡ l
+empty-copy l to from =
+    let same : to + 0 ≡ to = omega in
+    rw same (ap (λ xs. xs ++ drop to l) (empty (take to l)) ∙ take-append-drop to l)
+  where
+    empty : (xs : List ℕ) → xs ++ [] ≡ xs
+    empty [] = refl
+    empty (x ∷ xs) = ap (λ ys. x ∷ ys) (empty xs)
+
+pub stacked-copy : {extra : List ℕ} → Copies (Stacked extra)
+stacked-copy {extra} st mem mem' to from zero bytes good within loaded stored =
+    let same : mem ≡ mem' = cc (holds (eqb (to.address % 1) 0) (done mem) mem' stored).1 in
+    (omega (within refl).0, omega (within refl).1,
+      subst (λ m. Stacked extra (record st { memory = m }) mem')
+        (sym (empty-copy st.memory to.address from.address)) (subst (Stacked extra st) same good))
+stacked-copy st mem mem' to from (suc n) bytes good within loaded stored =
+    let size = suc n in
+    let read = loaded-from mem from size bytes omega loaded in
+    let held = good.4 read.0 read.1 read.2 read.3 in
+    let src : from.address + size ≤ length st.memory = grind (read.4, held.0.0) in
+    let written =
+      stacked-write st mem mem' to size bytes (copy-of st.memory to.address from.address size) good
+        omega stored
+        λ dest.
+          let at = λ (a : ℕ). copy-at st.memory to.address from.address size a dest src in
+          (omega lengths,
+            λ i c has. grind (at i, has, good.3 i c, good.3 (from.address + (i - to.address)) c),
+            λ a no. grind (at a, no),
+            λ a v p yes is.
+              let offset = a - to.address in
+              let was =
+                held.2 (from.address + offset) v p (grind (yes, read.4))
+                  (sym (read.5 offset (grind yes)) ∙ is) in
+              grind (at a, yes, was)) in
+    (written.0, src, written.1)
+
+pub stacked-keep : {extra : List ℕ} → Keeps (Stacked extra)
 stacked-keep st mem mem' pointer bytes b q good stored first small =
     stacked-fill st mem mem' pointer 1 b bytes good omega stored
       (λ i bound. (q, ap bytes (omega only bound) ∙ first)) small
@@ -375,12 +502,32 @@ made true true false r out e = absurd (cc e)
 made true false c3 r out e = absurd (cc e)
 made false c2 c3 r out e = absurd (cc e)
 
-pub stacked-reserve : (platform : Target) → Reserves platform Stacked
-stacked-reserve platform st mem mem' address size pointer good put did =
+apart-new : {extra : List ℕ} (st : Store) (mem : Memory) (fresh : Block)
+    → Stacked extra st mem
+    → all (is_clear_of fresh.addresses) mem ≡ true
+    → Apart (mem ++ [ fresh ])
+apart-new st mem fresh good free i j x y hx hy lx ly ne a ix iy =
+    elim (append-get mem fresh x i hx) [
+      | inl ox ↦ elim (append-get mem fresh y j hy) [
+        | inl oy ↦ good.5 i j x y ox oy lx ly ne a ix iy
+        | inr ny ↦
+            clear fresh.addresses.start fresh.addresses.size a x (all-at _ mem i x free ox) lx
+              (good.4 i x ox lx).1 ix (subst (λ (z : Block). in_range z.addresses a ≡ true) ny.1 iy)
+      ]
+      | inr nx ↦ elim (append-get mem fresh y j hy) [
+        | inl oy ↦
+            clear fresh.addresses.start fresh.addresses.size a y (all-at _ mem j y free oy) ly
+              (good.4 j y oy ly).1 iy (subst (λ (z : Block). in_range z.addresses a ≡ true) nx.1 ix)
+        | inr ny ↦ ne (nx.0 ∙ sym ny.0)
+      ]
+    ]
+
+pub stacked-reserve : {extra : List ℕ} (platform : Target) → Reserves platform (Stacked extra)
+stacked-reserve {extra} platform st mem mem' address size align pointer good put did =
     let fresh : Block = new_block stack (range address size) λ _. uninit in
     let parts =
-      made (ltb 0 address && eqb (address % 1) 0) (ltb (address + size) (address_space platform))
-        (all (is_clear_of (range address size)) mem)
+      made (ltb 0 address && eqb (address % align) 0)
+        (ltb (address + size) (address_space platform)) (all (is_clear_of (range address size)) mem)
         (done (pointer_into (length mem) address, mem ++ [ fresh ])) (pointer, mem') did in
     let answer : (pointer_into (length mem) address, mem ++ [ fresh ]) ≡ (pointer, mem') =
       cc parts.1 in
@@ -392,40 +539,20 @@ stacked-reserve platform st mem mem' address size pointer good put did =
     let held : Held (record st { globals = set st.globals 0 pointer.address }) (mem ++ [ fresh ]) =
       λ i x has live. elim (append-get mem fresh x i has) [
         | inl old ↦ good.4 i x old live
-        | inr new ↦
-            subst
-              (λ (z : Block).
-                (z.addresses.start + z.addresses.size ≤ stack-top)
-                × (z.holes ≡ [])
-                × ((a v : ℕ) (p : Provenance)
-                    → in_range z.addresses a ≡ true
-                    → z.contents a ≡ byte v p
-                    → get_elem? st.memory a ≡ some v))
-              (sym new.1) (omega put.0, refl, λ a v p inr is. absurd (cc is))
+        | inr new ↦ subst (Holds st) (sym new.1) ((omega (put.0, good.2), omega put.0,
+              λ _. omega put.0, λ e. absurd (cc e)),
+            refl, λ a v p inr is. absurd (cc is))
       ] in
-    let apart : Apart (mem ++ [ fresh ]) = λ i j x y hx hy lx ly ne a ix iy.
-      elim (append-get mem fresh x i hx) [
-        | inl ox ↦ elim (append-get mem fresh y j hy) [
-          | inl oy ↦ good.5 i j x y ox oy lx ly ne a ix iy
-          | inr ny ↦
-              clear address size a x (all-at _ mem i x parts.0 ox) lx (good.4 i x ox lx).1 ix
-                (subst (λ (z : Block). in_range z.addresses a ≡ true) ny.1 iy)
-        ]
-        | inr nx ↦ elim (append-get mem fresh y j hy) [
-          | inl oy ↦
-              clear address size a y (all-at _ mem j y parts.0 oy) ly (good.4 j y oy ly).1 iy
-                (subst (λ (z : Block). in_range z.addresses a ≡ true) nx.1 ix)
-          | inr ny ↦ ne (nx.0 ∙ sym ny.0)
-        ]
-      ] in
+    let apart = apart-new st mem fresh good parts.0 in
     (stack-top - used mem, globals, omega (ap length good.0), omega (put.0, put.1), omega good.1,
       omega (at, put.0),
-      subst (λ m. Stacked (record st { globals = set st.globals 0 pointer.address }) m) (sym grown)
+      subst (λ m. Stacked extra (record st { globals = set st.globals 0 pointer.address }) m)
+        (sym grown)
         (grind (good.0, at, put.0, room), omega (put.0, room), good.2, good.3, held, apart))
 
 -- A slot that MIR frees is one that the stack pointer can move over.
-pub stacked-release : Releases Stacked
-stacked-release st mem mem' pointer size good freed =
+pub stacked-release : {extra : List ℕ} → Releases (Stacked extra)
+stacked-release {extra} st mem mem' pointer size good freed =
     let from = freed-from mem mem' pointer size freed in
     let dead : Block = record from.1 { live = false } in
     let room = used-dead mem from.0 size from.1 from.2 from.3 from.4 in
@@ -449,17 +576,634 @@ stacked-release st mem mem' pointer size good freed =
     (stack-top - used mem, globals, omega (ap length good.0), omega (room, good.1),
       subst
         (λ m.
-          Stacked
+          Stacked extra
             (record st { globals = set st.globals 0 (stack-top - used mem + reserved-for size) }) m)
         (sym from.5)
         (grind (good.0, room, good.1), omega (room, good.1), good.2, good.3, held, apart))
 
-pub stacked-ops : StackOps Stacked
+unaligned : {A : Type 0} {x : A} (a align : ℕ) (r : Result A)
+    → (require (eqb (a % align) 0) >> r) ≡ done x
+    → (require (eqb (a % 1) 0) >> r) ≡ done x
+unaligned a align r did = let ok : eqb (a % 1) 0 ≡ true = grind in rw ok (holds _ _ _ did).1
+
+read-little : (size : ℕ) (bytes : Bytes) (b : ℕ) (raw : List ℕ)
+    → size ≤ length raw
+    → ((i v : ℕ) (p : Provenance)
+        → i < size
+        → bytes i ≡ byte v p
+        → (get_elem? raw i ≡ some v) × (v < 256))
+    → read_digits size bytes ≡ some b
+    → (little (take size raw) ≡ b) × (b < 256 ^ size)
+read-little zero bytes b raw inside has did = (cc did, grind)
+read-little (suc n) bytes b [] inside has did = absurd omega
+read-little (suc n) bytes b (v ∷ raw) inside has did =
+    go (bytes 0) refl (read_digits n rest) refl
+      λ h. read-little n rest h raw omega λ i x q lt. has (suc i) x q omega
+  where
+    rest : Bytes
+    rest i = bytes (suc i)
+
+    go : (first : Byte)
+        → bytes 0 ≡ first
+        → (high : Option ℕ) → read_digits n rest ≡ high
+        → ((h : ℕ) → read_digits n rest ≡ some h → (little (take n raw) ≡ h) × (h < 256 ^ n))
+        → (little (take (suc n) (v ∷ raw)) ≡ b) × (b < 256 ^ suc n)
+    go uninit eq high e ih = absurd (grind (did, eq))
+    go (byte low p) eq none e ih = absurd (grind (did, eq, e))
+    go (byte low p) eq (some h) e ih =
+        let head = has 0 low p omega eq in
+        let sum : b ≡ low + 256 * h = grind (did, eq, e) in
+        (grind (sum, head.0, (ih h e).0), omega (sum, head.1, (ih h e).1, pow-suc 256 n))
+
+stacked-read : {extra : List ℕ} → ReadsDigits (Stacked extra)
+stacked-read st mem pointer size align off width bytes b good positive part read did =
+    let from =
+      loaded-from mem pointer size bytes (omega (positive, part))
+        (unaligned pointer.address align _ read) in
+    let held = good.4 from.0 from.1 from.2 from.3 in
+    let inside : pointer.address + size ≤ length st.memory = grind (from.4, held.0.0) in
+    let raw = drop (pointer.address + off) st.memory in
+    let r =
+      read-little width (from_offset off bytes) b raw (omega (lengths, inside, part))
+        (λ i v p under is.
+          let at =
+            held.2 (pointer.address + (off + i)) v p (grind (under, part, from.4))
+              (sym (from.5 (off + i) (omega (part, under))) ∙ is) in
+          (grind (lengths, elements, at, under, inside, part, get_elem?-eq-get_or raw 0,
+              get_elem?-eq-get_or st.memory 0),
+            good.3 _ _ at))
+        did in
+    (omega (part, inside), r.0, r.1, grind (from.4, held.0.1))
+
+digit-length : (size b : ℕ) → length (bytes-of size b) ≡ size
+digit-length zero b = refl
+digit-length (suc n) b = ap suc (digit-length n (b / 256))
+
+digit-at : (size b i : ℕ)
+    → i < size
+    → (v : ℕ) × (get_elem? (bytes-of size b) i ≡ some v)
+      × (digits b no_provenance i ≡ byte v no_provenance)
+      × (v < 256)
+digit-at zero b i lt = absurd omega
+digit-at (suc n) b zero lt = (b % 256, refl, refl, omega)
+digit-at (suc n) b (suc i) lt = digit-at n (b / 256) i omega
+
+stacked-digits : {extra : List ℕ} → WritesDigits (Stacked extra)
+stacked-digits st mem mem' pointer size b good positive stored =
+    let a = pointer.address in
+    let raw = bytes-of size b in
+    let len = digit-length size b in
+    let lin = (take a st.memory ++ raw) ++ drop (a + size) st.memory in
+    let at : a + size ≤ length st.memory
+        → (i : ℕ)
+        → get_elem? lin i
+          ≡ cond (in_range (range a size) i) (get_elem? raw (i - a)) (get_elem? st.memory i) =
+      λ inside i. grind (lengths, elements, len, inside, get_elem?-eq-get_or raw 0,
+        get_elem?-eq-get_or lin 0, get_elem?-eq-get_or st.memory 0) in
+    let write =
+      stacked-write st mem mem' pointer size (digits b no_provenance) lin good positive
+        (unaligned a size _ stored)
+        λ inside. (omega (len, inside, lengths),
+          λ i c has.
+            let small : in_range (range a size) i ≡ true → c < 256 = λ yes.
+              let d = digit-at size b (i - a) (grind yes) in
+              grind (yes, at inside i, d.1, d.3, has) in
+            grind (small, good.3 i c, has, at inside i),
+          λ i no. grind (at inside i, no),
+          λ i v p yes is.
+            let d = digit-at size b (i - a) (grind yes) in
+            grind (at inside i, yes, is, d.1, d.2)) in
+    let into =
+      stored-into mem mem' pointer size (digits b no_provenance) positive
+        (unaligned a size _ stored) in
+    let held = good.4 into.0 into.1 into.2 into.3 in
+    (write.0, len, write.1, grind (into.4, held.0.1))
+
+stacked-record : {extra : List ℕ} → WritesRecord (Stacked extra)
+stacked-record st mem mem' pointer size align bytes raw good positive stored matches small =
+    let a = pointer.address in
+    let lin = replace-bytes st.memory a raw in
+    let at : a + size ≤ length st.memory
+        → (i : ℕ)
+        → get_elem? lin i
+          ≡ cond (in_range (range a (length raw)) i) (get_elem? raw (i - a))
+              (get_elem? st.memory i) =
+      λ inside i. grind (lengths, elements, matches.0, inside, get_elem?-eq-get_or raw 0,
+        get_elem?-eq-get_or lin 0, get_elem?-eq-get_or st.memory 0) in
+    let write =
+      stacked-write st mem mem' pointer size bytes lin good positive (unaligned a align _ stored)
+        λ inside. (omega (matches.0, inside, lengths),
+          λ i c has. grind (small (i - a) c, good.3 i c, has, at inside i),
+          λ i no. grind (at inside i, no, matches.0),
+          λ i v p yes is.
+            let byte-at = matches.1 (i - a) v p (grind yes) is in
+            grind (at inside i, yes, byte-at, got raw _ _ byte-at)) in
+    (omega (matches.0, write.0), write.1)
+
+pub stacked-ops : {extra : List ℕ} → StackOps (Stacked extra)
 stacked-ops = (stacked-release, stacked-fill,
     λ st mem pointer good.
       (λ bytes read.
-          let from = loaded-from mem pointer bytes read in
-          grind (from.4, (good.4 from.0 from.1 from.2 from.3).0),
+          let from = loaded-from mem pointer 1 bytes omega read in
+          grind (from.4, (good.4 from.0 from.1 from.2 from.3).0.1),
         λ bytes mid wrote.
           let into = stored-into mem mid pointer 1 bytes omega wrote in
-          grind (into.4, (good.4 into.0 into.1 into.2 into.3).0)))
+          grind (into.4, (good.4 into.0 into.1 into.2 into.3).0.1)),
+    stacked-copy, stacked-read, stacked-digits, stacked-record)
+
+pub data Allocation (cursor size current : ℕ) : Option ℕ → ℕ → ℕ → Type 0 where
+  rejected : (Request cursor size → ⊥) → Allocation cursor size current none cursor 0
+  refused :
+      Request cursor size
+      → current < heap-end cursor size
+      → Allocation cursor size current none cursor 0
+  reuse :
+      Request cursor size
+      → heap-end cursor size ≤ current
+      → Allocation cursor size current (some (cursor * 65536)) (heap-end cursor size) 0
+  extend :
+      Request cursor size
+      → current < heap-end cursor size
+      → Allocation cursor size current
+          (some (cursor * 65536))
+          (heap-end cursor size)
+          (heap-end cursor size - current)
+
+pub must-reuse : (cursor size current after delta : ℕ)
+    → Request cursor size
+    → heap-end cursor size ≤ current
+    → Allocation cursor size current none after delta
+    → ⊥
+must-reuse cursor size current _ _ valid fits (rejected invalid) = invalid valid
+must-reuse cursor size current _ _ valid fits (refused _ short) = absurd omega
+
+abbrev mapped : ℕ → ℕ → Block
+mapped address size = new_block pages (range address size) λ _. byte 0 no_provenance
+
+used-map : (mem : Memory) (address size : ℕ) → used (mem ++ [ mapped address size ]) ≡ used mem
+used-map [] address size = refl
+used-map (b ∷ bs) address size =
+    ap (λ u. cond (b.live && is_stack b.kind) (reserved-for b.addresses.size + u) u)
+      (used-map bs address size)
+
+map-did : (platform : Target) (mem mem' : Memory) (address size : ℕ) (answer : Option Pointer)
+    → perform_memory platform (map_pages size) (some address) mem ≡ done (answer, mem')
+    → (all (is_clear_of (range address size)) mem ≡ true)
+      × (answer ≡ some (pointer_into (length mem) address))
+      × (mem' ≡ mem ++ [ mapped address size ])
+map-did platform mem mem' address size answer did =
+    go (allocate platform (mapped address size) platform.page_size mem) refl did
+  where
+    go : (r : Result (Pointer × Memory))
+        → allocate platform (mapped address size) platform.page_size mem ≡ r
+        → (r >>= λ pair. let out : Option Pointer × Memory = (some pair.0, pair.1) in done out)
+          ≡ done (answer, mem')
+        → (all (is_clear_of (range address size)) mem ≡ true)
+          × (answer ≡ some (pointer_into (length mem) address))
+          × (mem' ≡ mem ++ [ mapped address size ])
+    go impossible e d = absurd (cc d)
+    go undefined e d = absurd (cc d)
+    go (done pair) e d =
+        let ok =
+          made (ltb 0 address && eqb (address % platform.page_size) 0)
+            (ltb (address + size) (address_space platform))
+            (all (is_clear_of (range address size)) mem)
+            (done (pointer_into (length mem) address, mem ++ [ mapped address size ])) pair e in
+        (ok.0, cc (ok.1, d), cc (ok.1, d))
+
+blank-length : (n : ℕ) → length (blank n) ≡ n
+blank-length zero = refl
+blank-length (suc n) = ap suc (blank-length n)
+
+blank-byte : (n i v : ℕ) → get_elem? (blank n) i ≡ some v → v < 256
+blank-byte zero i v e = absurd (cc e)
+blank-byte (suc n) zero v e = let same : 0 ≡ v = cc e in omega
+blank-byte (suc n) (suc i) v e = blank-byte n i v e
+
+abbrev pub enlarged : List ℕ → ℕ → List ℕ
+enlarged l zero = l
+enlarged l (suc n) = l ++ blank (suc n * 65536)
+
+pub growth : (l : List ℕ) (delta : ℕ)
+    → (length (enlarged l delta) ≡ length l + delta * 65536)
+      × ((i : ℕ) → i < length l → get_elem? (enlarged l delta) i ≡ get_elem? l i)
+      × ((i v : ℕ)
+          → get_elem? (enlarged l delta) i ≡ some v
+          → (get_elem? l i ≡ some v → v < 256)
+          → v < 256)
+growth l zero = (omega, λ i less. refl, λ i v h small. small h)
+growth l (suc n) =
+    let count = suc n * 65536 in
+    let expanded = l ++ blank count in
+    let at : (i : ℕ)
+        → get_elem? expanded i
+          ≡ cond (ltb i (length l)) (get_elem? l i) (get_elem? (blank count) (i - length l)) =
+      λ i. grind (lengths, elements, get_elem?-eq-get_or expanded 0, get_elem?-eq-get_or l 0,
+        get_elem?-eq-get_or (blank count) 0) in
+    (grind (lengths, blank-length count), λ i less. grind (at i, less),
+      λ i v has old. grind (at i, has, old, blank-byte count (i - length l) v))
+
+abbrev pub allocated : Store → ℕ → ℕ → ℕ → ℕ → Store
+allocated st address size after delta = record {
+  globals = set st.globals 1 after;
+  memory = fill-of (enlarged st.memory delta) address 0 size;
+}
+
+stacked-success :
+    (platform : Target) (st : Store) (mem mem' : Memory) (cursor size delta : ℕ)
+    (answer : Option Pointer)
+    → 1280 ≤ cursor
+    → Request cursor size
+    → heap-end cursor size ≤ page-count st.memory + delta
+    → Stacked [ cursor ] st mem
+    → perform_memory platform (map_pages size) (some (cursor * 65536)) mem ≡ done (answer, mem')
+    → (answer ≡ some (pointer_into (length mem) (cursor * 65536)))
+      × Stacked
+          [ heap-end cursor size ]
+          (allocated st (cursor * 65536) size (heap-end cursor size) delta)
+          mem'
+stacked-success platform st mem mem' cursor size delta answer floor valid room good did =
+    let address = cursor * 65536 in
+    let after = heap-end cursor size in
+    let fresh = mapped address size in
+    let new = allocated st address size after delta in
+    let lin = enlarged st.memory delta in
+    let effect = growth st.memory delta in
+    let inside : address + size ≤ length lin = omega (room, effect.0) in
+    let same = fill-length lin address size 0 inside in
+    let at = λ (i : ℕ). fill-at lin address size 0 i inside in
+    let bytes : Bytewise new = λ i v has.
+      let before : get_elem? lin i ≡ some v → v < 256 = λ e. effect.2 i v e (good.3 i v) in
+      grind (at i, has, before) in
+    let result = map-did platform mem mem' address size answer did in
+    let held : Held new (mem ++ [ fresh ]) = λ i x has live. elim (append-get mem fresh x i has) [
+      | inl old ↦
+          let previous = good.4 i x old live in
+          ((omega (previous.0.0, same, effect.0), previous.0.1, previous.0.2, previous.0.3),
+            previous.1,
+            λ a v p yes is.
+              let outside : in_range fresh.addresses a ≡ true → ⊥ = λ overlap.
+                clear address size a x (all-at _ mem i x result.0 old) live previous.1 yes
+                  overlap in
+              let before = effect.1 a (grind (yes, previous.0.0)) in
+              grind (at a, outside, before, previous.2 a v p yes is))
+      | inr added ↦ subst (Holds new) (sym added.1) ((omega (inside, same), omega valid.2,
+            λ e. absurd (cc e), λ _. omega floor),
+          refl, λ a v p yes is. grind (at a, yes, is))
+    ] in
+    let used-before = used-map mem address size in
+    (result.1,
+      subst (Stacked [ after ] new) (sym result.2) (grind (good.0, used-before),
+        omega (good.1, used-before), omega (same, effect.0, good.2), bytes, held,
+        apart-new st mem fresh good result.0))
+
+abbrev pub mapped-store : Store → ℕ → Option ℕ → ℕ → ℕ → Store
+mapped-store st size none after delta = st
+mapped-store st size (some address) after delta = allocated st address size after delta
+
+abbrev pub mapped-answer : Memory → Option ℕ → Option Pointer
+mapped-answer mem none = none
+mapped-answer mem (some address) = some (pointer_into (length mem) address)
+
+pub stacked-map :
+    (platform : Target) (st : Store) (mem mem' : Memory) (cursor size : ℕ) (choice : Option ℕ)
+    (after delta : ℕ) (answer : Option Pointer)
+    → 1280 ≤ cursor
+    → cursor ≤ 8192
+    → Allocation cursor size (page-count st.memory) choice after delta
+    → Stacked [ cursor ] st mem
+    → perform_memory platform (map_pages size) choice mem ≡ done (answer, mem')
+    → (answer ≡ mapped-answer mem choice)
+      × (cursor ≤ after)
+      × (after ≤ 8192)
+      × Stacked [ after ] (mapped-store st size choice after delta) mem'
+stacked-map platform st mem mem' cursor size _ _ _ answer floor limit (rejected invalid) good did =
+    (cc did, omega, limit, subst (Stacked [ cursor ] st) (cc did) good)
+stacked-map platform st mem mem' cursor size _ _ _ answer floor limit (refused valid short) good
+      did =
+    (cc did, omega, limit, subst (Stacked [ cursor ] st) (cc did) good)
+stacked-map platform st mem mem' cursor size _ _ _ answer floor limit (reuse valid fits) good did =
+    let put =
+      stacked-success platform st mem mem' cursor size 0 answer floor valid omega good did in
+    (put.0, omega, valid.2, put.1)
+stacked-map platform st mem mem' cursor size _ _ _ answer floor limit (extend valid short) good
+      did =
+    let put =
+      stacked-success platform st mem mem' cursor size (heap-end cursor size - page-count st.memory)
+        answer floor valid omega good did in
+    (put.0, omega, valid.2, put.1)
+
+pub reuse-clears : (st : Store) (cursor size i : ℕ)
+    → heap-end cursor size ≤ page-count st.memory
+    → i < size
+    → get_elem?
+        (allocated st (cursor * 65536) size (heap-end cursor size) 0).memory
+        (cursor * 65536 + i)
+      ≡ some 0
+reuse-clears st cursor size i fits inside =
+    grind (fill-at st.memory (cursor * 65536) size 0 (cursor * 65536 + i) omega)
+
+pub allocation-verdicts :
+    Allocation 1280 1 1281 (some 83886080) 1281 0
+    × Allocation 1280 65537 256 (some 83886080) 1282 1026
+    × Allocation 1280 65537 256 none 1280 0
+    × Allocation 8191 65536 8192 (some 536805376) 8192 0
+    × Allocation 8191 65537 8192 none 8191 0
+    × Allocation 1280 0 8192 none 1280 0
+allocation-verdicts = (reuse (omega, omega, omega) omega, extend (omega, omega, omega) omega,
+    refused (omega, omega, omega) omega, reuse (omega, omega, omega) omega,
+    rejected λ valid. absurd (omega valid.2), rejected λ valid. absurd (omega valid.0))
+
+consumed-append : (mem : Memory) (b : Block) → consumed (mem ++ [ b ]) ≡ consumed mem + cost b
+consumed-append [] b = omega
+consumed-append (h ∷ rest) b = omega (consumed-append rest b)
+
+consumed-set : (mem : Memory) (id : ℕ) (b fresh : Block)
+    → get_elem? mem id ≡ some b
+    → cost b ≡ cost fresh
+    → consumed (set mem id fresh) ≡ consumed mem
+consumed-set [] id b fresh has eq = refl
+consumed-set (h ∷ rest) zero b fresh has eq = let same : h ≡ b = cc has in grind (same, eq)
+consumed-set (h ∷ rest) (suc i) b fresh has eq =
+    ap (λ n. cost h + n) (consumed-set rest i b fresh has eq)
+
+cursor-set : (mem : Memory) (id : ℕ) (b fresh : Block)
+    → get_elem? mem id ≡ some b
+    → cost b ≡ cost fresh
+    → next-page (set mem id fresh) ≡ next-page mem
+cursor-set [] id b fresh has eq = refl
+cursor-set (h ∷ rest) zero b fresh has eq = refl
+cursor-set [ h ] (suc i) b fresh has eq = refl
+cursor-set (h ∷ j ∷ rest) (suc zero) b fresh has eq = refl
+cursor-set (h ∷ j ∷ rest) (suc (suc i)) b fresh has eq =
+    ap (λ n. 1280 + n) (consumed-set rest i b fresh has eq)
+
+cursor-write : (mem mem' : Memory) (pointer : Pointer) (size : ℕ) (bytes : Bytes)
+    → store_bytes mem pointer size 1 bytes ≡ done mem'
+    → next-page mem' ≡ next-page mem
+cursor-write mem mem' pointer zero bytes stored =
+    let same : mem' ≡ mem = cc (holds (eqb (pointer.address % 1) 0) (done mem) mem' stored).1 in
+    ap next-page same
+cursor-write mem mem' pointer (suc size) bytes stored =
+    let into = stored-into mem mem' pointer (suc size) bytes omega stored in
+    let fresh = overwrite (range pointer.address (suc size)) bytes into.1.contents in
+    ap next-page into.6
+    ∙ cursor-set mem into.0 into.1 (record into.1 { contents = fresh }) into.2 refl
+
+mod _ (initial : Store) (p n q m : ℕ) where
+  abbrev prefix : Bytes → Memory → Memory
+  prefix f rest = host-memory initial p n ++ (buffer f q m ++ rest)
+
+  abbrev Pinned : Memory → Type 0
+  Pinned mem = (f : Bytes) × (rest : Memory) × (mem ≡ prefix f rest)
+
+  abbrev Capacity : ℕ → ℕ → Type 0
+  Capacity size cursor =
+      (length initial.memory ≤ size) × ((size ≡ length initial.memory) ⊎ (size ≡ cursor * 65536))
+
+  abbrev pub Buffered : Store → Memory → Type 0
+  Buffered st mem =
+      (cursor : ℕ) × (1280 ≤ cursor)
+      × (cursor ≤ 8192)
+      × Stacked [ cursor ] st mem
+      × Pinned mem
+      × (next-page mem ≡ cursor)
+      × Capacity (length st.memory) cursor
+
+  pub buffered-start :
+      initial.globals ≡ [ stack-top, 1280 ]
+      → Bytewise initial
+      → Within initial p n
+      → Within initial q m
+      → Disjoint p n q m
+      → Buffered initial (buffers initial p n q m)
+  buffered-start globals bytes input output apart = (1280, omega, omega,
+      stacked-buffers initial p n q m globals bytes input output apart,
+      (cell initial.memory, [], refl), refl, (omega, inl refl))
+
+  appended : (mem : Memory) (b : Block) → Pinned mem → Pinned (mem ++ [ b ])
+  appended mem b pin = (pin.0, pin.1 ++ [ b ], ap (λ xs. xs ++ [ b ]) pin.2)
+
+  advanced :
+      (mem : Memory) (b : Block) → Pinned mem → next-page (mem ++ [ b ]) ≡ next-page mem + cost b
+  advanced mem b pin =
+      subst (λ xs. next-page (xs ++ [ b ]) ≡ next-page xs + cost b) (sym pin.2)
+        (omega (consumed-append pin.1 b))
+
+  written : (f : Bytes) (rest : Memory) (id : ℕ) (b : Block) (contents : Bytes)
+      → get_elem? (prefix f rest) id ≡ some b
+      → b.writable ≡ true
+      → Pinned (set (prefix f rest) id (record b { contents = contents }))
+  written f rest zero b contents has writable = absurd (cc (has, writable))
+  written f rest (suc zero) b contents has writable = (contents, rest, cc has)
+  written f rest (suc (suc i)) b contents has writable =
+      (f, set rest i (record b { contents = contents }), refl)
+
+  write-pin : (mem mem' : Memory) (pointer : Pointer) (size : ℕ) (bytes : Bytes)
+      → Pinned mem
+      → store_bytes mem pointer size 1 bytes ≡ done mem'
+      → Pinned mem'
+  write-pin mem mem' pointer zero bytes pin stored =
+      subst Pinned (cc (holds (eqb (pointer.address % 1) 0) (done mem) mem' stored).1) pin
+  write-pin mem mem' pointer (suc size) bytes pin stored =
+      let into = stored-into mem mem' pointer (suc size) bytes omega stored in
+      let fresh = overwrite (range pointer.address (suc size)) bytes into.1.contents in
+      let at = sym (ap (λ xs. get_elem? xs into.0) pin.2) ∙ into.2 in
+      subst Pinned
+        (sym (into.6 ∙ ap (λ xs. set xs into.0 (record into.1 { contents = fresh })) pin.2))
+        (written pin.0 pin.1 into.0 into.1 fresh at into.5)
+
+  released : (f : Bytes) (rest : Memory) (id : ℕ) (b : Block)
+      → get_elem? (prefix f rest) id ≡ some b
+      → is_stack b.kind ≡ true
+      → Pinned (set (prefix f rest) id (record b { live = false }))
+  released f rest zero b has on-stack = absurd (cc (has, on-stack))
+  released f rest (suc zero) b has on-stack = absurd (cc (has, on-stack))
+  released f rest (suc (suc i)) b has on-stack = (f, set rest i (record b { live = false }), refl)
+
+  pub buffered-keep : Keeps Buffered
+  buffered-keep st mem mem' pointer bytes b prov good stored first small =
+      let put = stacked-keep st mem mem' pointer bytes b prov good.3 stored first small in
+      (put.0, (good.0, good.1, good.2, put.1, write-pin mem mem' pointer 1 bytes good.4 stored,
+        cursor-write mem mem' pointer 1 bytes stored ∙ good.5,
+        subst (λ size. Capacity size good.0) (grind (lengths, put.0)) good.6))
+
+  pub buffered-reserve : (platform : Target) → Reserves platform Buffered
+  buffered-reserve platform st mem mem' address size align pointer good put did =
+      let r = stacked-reserve platform st mem mem' address size align pointer good.3 put did in
+      let fresh : Block = new_block stack (range address size) λ _. uninit in
+      let parts =
+        made (ltb 0 address && eqb (address % align) 0)
+          (ltb (address + size) (address_space platform))
+          (all (is_clear_of (range address size)) mem)
+          (done (pointer_into (length mem) address, mem ++ [ fresh ])) (pointer, mem') did in
+      let appended-block : mem' ≡ mem ++ [ fresh ] = cc parts.1 in
+      (r.0, r.1, r.2, r.3, r.4, r.5, (good.0, good.1, good.2, r.6,
+        subst Pinned (cc parts.1) (appended mem fresh good.4),
+        ap next-page appended-block ∙ advanced mem fresh good.4 ∙ omega good.5, good.6))
+
+  buffered-release : Releases Buffered
+  buffered-release st mem mem' pointer size good freed =
+      let r = stacked-release st mem mem' pointer size good.3 freed in
+      let pin = good.4 in
+      let out = freed-from mem mem' pointer size freed in
+      let at = sym (ap (λ xs. get_elem? xs out.0) pin.2) ∙ out.2 in
+      (r.0, r.1, r.2, r.3, (good.0, good.1, good.2, r.4,
+        subst Pinned (sym (out.5 ∙ ap (λ xs. set xs out.0 (record out.1 { live = false })) pin.2))
+          (released pin.0 pin.1 out.0 out.1 at (both _ _ out.4).1),
+        ap next-page out.5
+          ∙ cursor-set mem out.0 out.1 (record out.1 { live = false }) out.2 refl
+          ∙ good.5,
+        good.6))
+
+  pub buffered-ops : StackOps Buffered
+  buffered-ops = (buffered-release,
+      λ st mem mem' pointer size b bytes good positive stored each small.
+        let r = stacked-fill st mem mem' pointer size b bytes good.3 positive stored each small in
+        (r.0, (good.0, good.1, good.2, r.1, write-pin mem mem' pointer size bytes good.4 stored,
+          cursor-write mem mem' pointer size bytes stored ∙ good.5,
+          subst (λ len. Capacity len good.0)
+            (sym (fill-length st.memory pointer.address size b r.0)) good.6)),
+      λ st mem pointer good. stacked-ops.2 st mem pointer good.3,
+      λ st mem mem' to from size bytes good within loaded stored.
+        let r = stacked-copy st mem mem' to from size bytes good.3 within loaded stored in
+        (r.0, r.1, (good.0, good.1, good.2, r.2, write-pin mem mem' to size bytes good.4 stored,
+          cursor-write mem mem' to size bytes stored ∙ good.5,
+          subst (λ len. Capacity len good.0) (grind (lengths, r.0, r.1)) good.6)),
+      λ st mem pointer size align off width bytes b good.
+        stacked-read st mem pointer size align off width bytes b good.3,
+      λ st mem mem' pointer size b good positive stored.
+        let r = stacked-digits st mem mem' pointer size b good.3 positive stored in
+        let bytes = digits b no_provenance in
+        let put : store_bytes mem pointer size 1 bytes ≡ done mem' =
+          unaligned pointer.address size _ stored in
+        (r.0, r.1, (good.0, good.1, good.2, r.2, write-pin mem mem' pointer size bytes good.4 put,
+            cursor-write mem mem' pointer size bytes put ∙ good.5,
+            subst (λ len. Capacity len good.0) (grind (lengths, r.0, r.1)) good.6),
+          r.3),
+      λ st mem mem' pointer size align bytes raw good positive stored matches small.
+        let r =
+          stacked-record st mem mem' pointer size align bytes raw good.3 positive stored matches
+            small in
+        let put : store_bytes mem pointer size 1 bytes ≡ done mem' =
+          unaligned pointer.address align _ stored in
+        (r.0, (good.0, good.1, good.2, r.1, write-pin mem mem' pointer size bytes good.4 put,
+          cursor-write mem mem' pointer size bytes put ∙ good.5,
+          subst (λ len. Capacity len good.0) (grind (lengths, r.0)) good.6)))
+
+  pub choose-map :
+      (st : Store) (mem : Memory) (size : ℕ) (choice : Option ℕ) (good : Buffered st mem)
+      → Matches (page-count initial.memory) mem size choice
+      → (after delta : ℕ) × Allocation good.0 size (page-count st.memory) choice after delta
+  choose-map st mem size none good matches =
+      decide (dec_le 1 size) (dec_le size 536870912) (dec_le (heap-end good.0 size) 8192)
+    where
+      decide :
+          Dec (1 ≤ size)
+          → Dec (size ≤ 536870912)
+          → Dec (heap-end good.0 size ≤ 8192)
+          → (after delta : ℕ) × Allocation good.0 size (page-count st.memory) none after delta
+      decide (no empty) _ _ = (good.0, 0, rejected λ ok. empty ok.0)
+      decide _ (no big) _ = (good.0, 0, rejected λ ok. big ok.1)
+      decide _ _ (no full) = (good.0, 0, rejected λ ok. full ok.2)
+      decide (yes pos) (yes fits) (yes room) =
+          let short = matches (omega (good.5, pos), fits, omega (room, good.5)) in
+          (good.0, 0,
+            refused (pos, fits, room)
+              (elim good.6.1 [
+                | inl same ↦ omega (short, same, good.5)
+                | inr same ↦ omega (same, pos)
+              ]))
+  choose-map st mem size (some address) good matches =
+      let ok : Request good.0 size = subst (λ c. Request c size) good.5 matches.0 in
+      let end = heap-end good.0 size in
+      let current = page-count st.memory in
+      let same : good.0 * 65536 ≡ address = omega (matches.1, good.5) in
+      subst (λ a. (after delta : ℕ) × Allocation good.0 size current (some a) after delta) same
+        (elim (dec_le end current) [
+          | yes fits ↦ (end, 0, reuse ok fits)
+          | no short ↦ (end, end - current, extend ok (omega short))
+        ])
+
+  pub buffered-map :
+      (platform : Target) (st : Store) (mem mem' : Memory) (size : ℕ) (choice : Option ℕ)
+      (after delta : ℕ) (answer : Option Pointer) (good : Buffered st mem)
+      → length initial.memory ≡ page-count initial.memory * 65536
+      → Allocation good.0 size (page-count st.memory) choice after delta
+      → perform_memory platform (map_pages size) choice mem ≡ done (answer, mem')
+      → Buffered (mapped-store st size choice after delta) mem'
+  buffered-map platform st mem mem' size choice after delta answer good exact alloc did =
+      let r =
+        stacked-map platform st mem mem' good.0 size choice after delta answer good.1 good.2 alloc
+          good.3 did in
+      let track = progress choice after delta alloc did in
+      (after, omega (good.1, r.1), r.2, r.3, pin choice did, track.0, track.1)
+    where
+      pin : (where-to : Option ℕ)
+          → perform_memory platform (map_pages size) where-to mem ≡ done (answer, mem')
+          → Pinned mem'
+      pin none done-it = subst Pinned (cc done-it) good.4
+      pin (some address) done-it =
+          subst Pinned (sym (map-did platform mem mem' address size answer done-it).2)
+            (appended mem (mapped address size) good.4)
+
+      address : ℕ
+      address = good.0 * 65536
+
+      moved :
+          perform_memory platform (map_pages size) (some address) mem ≡ done (answer, mem')
+          → next-page mem' ≡ heap-end good.0 size
+      moved e =
+          ap next-page (map-did platform mem mem' address size answer e).2
+          ∙ advanced mem (mapped address size) good.4
+          ∙ omega good.5
+
+      length-after : (d : ℕ)
+          → heap-end good.0 size ≤ page-count st.memory + d
+          → length (allocated st address size (heap-end good.0 size) d).memory
+            ≡ length st.memory + d * 65536
+      length-after d fits =
+          let more = (growth st.memory d).0 in
+          fill-length (enlarged st.memory d) address size 0 (omega (fits, more)) ∙ more
+
+      progress : (where-to : Option ℕ) (end d : ℕ)
+          → Allocation good.0 size (page-count st.memory) where-to end d
+          → perform_memory platform (map_pages size) where-to mem ≡ done (answer, mem')
+          → (next-page mem' ≡ end)
+            × Capacity (length (mapped-store st size where-to end d).memory) end
+      progress _ _ _ (rejected bad) e = (cc (e, good.5), good.6)
+      progress _ _ _ (refused ok short) e = (cc (e, good.5), good.6)
+      progress _ _ _ (reuse ok fits) e =
+          let same = length-after 0 (omega fits) in
+          (moved e, (omega (same, good.6.0),
+            inl (elim good.6.1 [
+              | inl old ↦ omega (same, old)
+              | inr old ↦ absurd (omega (fits, old, ok.0))
+            ])))
+      progress _ _ _ (extend ok short) e =
+          let same = length-after (heap-end good.0 size - page-count st.memory) omega in
+          (moved e, (omega (same, good.6.0),
+            inr (elim good.6.1 [
+              | inl old ↦ omega (same, old, short, exact)
+              | inr old ↦ omega (same, old, short)
+            ])))
+
+  pub buffered-result : (st : Store) (mem : Memory)
+      → Within initial p n
+      → Buffered st mem
+      → ((a : ℕ)
+          → in_range (range p n) a ≡ true
+          → get_elem? st.memory a ≡ get_elem? initial.memory a)
+        × ((f : Bytes) × (rest : Memory) × (mem ≡ prefix f rest)
+            × ((a v : ℕ) (prov : Provenance)
+                → in_range (range q m) a ≡ true
+                → f a ≡ byte v prov
+                → get_elem? st.memory a ≡ some v))
+        × (used mem ≡ 0 → get_elem? st.globals 0 ≡ some stack-top)
+  buffered-result st mem input good =
+      let pin = good.4 in
+      let held = subst (Held st) pin.2 good.3.4 in
+      (λ a inside.
+          let got = there initial.memory a (grind (inside, input.1)) in
+          (held 0 _ refl refl).2 a got.0 no_provenance inside got.1 ∙ sym got.2,
+        (pin.0, pin.1, pin.2, (held 1 _ refl refl).2), λ empty. grind (good.3.0, empty))

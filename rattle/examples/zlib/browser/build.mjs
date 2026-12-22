@@ -12,7 +12,8 @@ try {
     const build = spawnSync(process.env.RATTLE ?? "build/rattle", [
         "build", "--unproved", "--target", "wasm-js", "--library-crates", "core", "--crate-name", "encode",
         "--wasm-export", "compress", "--wasm-export", "compress_bound",
-        "--wasm-export", "compress_level", "--wasm-export", "decompress", "--output", wasm,
+        "--wasm-export", "compress_level", "--wasm-export", "decompress", "--wasm-check", "codec",
+        "--output", wasm,
         "core=examples/zlib/wasm/core.rt",
         "zip=examples/zlib/zip/src/wasm.rt",
         "checksum=third_party/adler2/checksum/src/wasm.rt,core",
@@ -25,6 +26,7 @@ try {
     ], { cwd: root, stdio: "inherit" });
     if (build.error) throw build.error;
     if (build.status !== 0) throw new Error("Rattle failed to build zip.wasm");
+    await rm(`${wasm}.layouts`, { recursive: true, force: true });
 
     const files = new Map([["zip.wasm", await readFile(wasm)]]);
     for (const name of ["codec.mjs", "worker.mjs", "index.html", "benchmark.mjs"]) {

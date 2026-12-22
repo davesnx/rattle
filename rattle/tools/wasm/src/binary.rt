@@ -238,7 +238,7 @@ impl<'a> Reader<'a> {
         match self.byte()? {
             0x7f => Ok(ValueType::I32),
             0x7e => Ok(ValueType::I64),
-            0x7d | 0x7c | 0x7b | 0x70 | 0x6f => Err(Error {
+            0x7d | 0x7c | 0x7b | 0x69..=0x74 | 0x63 | 0x64 => Err(Error {
                 kind: Kind::Unsupported,
                 offset,
             }),

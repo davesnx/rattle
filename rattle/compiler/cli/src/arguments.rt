@@ -38,6 +38,7 @@ options:
   --unproved                allow an executable with no verdict; build and link require this
   --target wasm-js          build an unproved WebAssembly module from source crates
   --wasm-export NAME        export a public root function by name; repeat for each export
+  --wasm-check NAME         check compress_bound or the full codec (codec)
   --incremental             make build run again for each line of its standard input, redoing only
                             what has changed; it prints `ok` or `failed` after each build
   --watch                   the same, but each time that one of its files changes
@@ -186,6 +187,7 @@ pub struct Arguments<'a> {
     pub step: Step,
     pub target: BuildTarget,
     pub wasm_exports: Vec<&'a str>,
+    pub wasm_check: Option<&'a str>,
     pub crate_name: &'a str,
     pub library_crates: Vec<&'a str>,
     /// Each with its crate's name first.
@@ -246,6 +248,7 @@ impl<'a> Arguments<'a> {
             step: parse_step(words.next().map_or("", |word| word.as_str()))?,
             target: BuildTarget::X64Linux,
             wasm_exports: Vec::new(),
+            wasm_check: None,
             crate_name: "",
             library_crates: Vec::new(),
             features: Vec::new(),
@@ -366,6 +369,26 @@ impl<'a> Arguments<'a> {
             {
                 return Err(String::from("error: wasm-js doesn't support native build options"));
             }
+            if let Some(name) = arguments.wasm_check {
+                if name != "compress_bound" && name != "codec" {
+                    return Err(format!("error: no Wasm checker for `{name}`"));
+                }
+                if name == "codec" {
+                    for export in ["compress", "compress_level", "compress_bound", "decompress"] {
+                        if !arguments.wasm_exports.contains(&export) {
+                            return Err(
+                                format!("error: `--wasm-check codec` needs `--wasm-export {export}`"),
+                            );
+                        }
+                    }
+                } else if !arguments.wasm_exports.contains(&name) {
+                    return Err(
+                        format!("error: `--wasm-check {name}` needs `--wasm-export {name}`"),
+                    );
+                }
+            }
+        } else if arguments.wasm_check.is_some() {
+            return Err(String::from("error: `--wasm-check` needs `--target wasm-js`"));
         } else if !arguments.wasm_exports.is_empty() {
             return Err(String::from("error: `--wasm-export` needs `--target wasm-js`"));
         }
@@ -618,6 +641,10 @@ impl<'a> Arguments<'a> {
             "--target" if value == "wasm-js" => self.target = BuildTarget::WasmJs,
             "--target" => return Err(format!("error: unknown build target `{value}`")),
             "--wasm-export" => self.wasm_exports.push(value),
+            "--wasm-check" if self.wasm_check.is_some() => return Err(String::from(
+                "error: repeated `--wasm-check`",
+            )),
+            "--wasm-check" => self.wasm_check = Some(value),
             "--crate-name" => self.crate_name = parse_name(value)?,
             "--library-crates" => self.library_crates = parse_names(value)?,
             "--feature" => self.features.push(parse_feature(value)?),

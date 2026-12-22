@@ -1,0 +1,446 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context as Running
+from RattleDenotation.Operations use call as request
+from RattleDenotation.Program use Program, enter
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, assign, call, constant, construct, copy, extract, function, generic,
+    i32 as signed, int as integer, return, skip, u32, ◌⨾◌
+from RattleLanguage.Target use Target, wasm_js
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use
+    Callee as Instance, Value, aggregate, int, ptr as pointer, to_block, to_values
+from RattleMemory.Memory use Memory
+from RattleWasm.Binary use Signed32, byte, more, positive
+from RattleWasm.Execution use binary-step, get-local, literal
+from RattleWasm.Machine use
+    Callee, Config, Exported, Invocation, Store, active, by-end, end as close, frame, global-set,
+    if-skipped, if-taken, invocation, memory-size, out, pages, plain
+from RattleWasm.Module use Code, Module, context-with
+from RattleWasm.Numeric use add32, and32, gtu32, lt32, shl32, sub32
+from RattleWasm.Typing use
+    Context, Expression, Signature, binary-op, end, get, i32, i64, if-then, next, trap
+from RattleWasmOutput.Branch use BinaryLeaf, SliceCopy, binary-leaf, copy-leaf
+from RattleWasmOutput.First use Length, length-leaf, refused, stack-base
+from RattleWasmOutput.Host use Bytewise
+from RattleWasmOutput.Linking use Leaf, Row, Table, leaf-row, links
+from RattleWasmOutput.Rules use
+    CallSite, Emits, MapSites, Passed, Reaches, ResultWords, calls, constructs, copied, counted,
+    here, join, literally, no-gets, no-sets, none-passed, none-pushed, one-get, one-passed,
+    one-pushed, picks, pile, place-one, returns, scalars, sets, stack-pointer, then
+from RattleWasmOutput.Runs use Ends, Platform, stack-top
+from RattleWasmOutput.Stack use
+    Buffered, Disjoint, Within, buffered-keep, buffered-ops, buffered-reserve, buffered-start,
+    buffers, stacked-backs
+from RattleWasmOutput.Words use one-word, word, words
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev bounds : ℕ → ℕ → List ℕ → List ℕ
+bounds start size tail =
+    [ 32, start, 65, 128, 128, 128, 8, 73, 4, 64, 0, 11, 32, start, 63, 0, 65, 16, 116, 75, 4, 64,
+      0, 11, 32, size, 63, 0, 65, 16, 116, 32, start, 107, 75, 4, 64, 0, 11, 32, start, 32, size,
+      106, 65, 128, 128, 128, 40, 75, 4, 64, 0, 11 ]
+    ++ tail
+
+abbrev compare : List ℕ → List ℕ
+compare tail =
+    [ 32, 2, 32, 0, 32, 1, 106, 73, 32, 0, 32, 2, 32, 3, 106, 73, 113, 4, 64, 0, 11, 11 ] ++ tail
+
+abbrev separate : List ℕ → List ℕ
+separate tail = [ 32, 3, 4, 64, 32, 1, 4, 64 ] ++ compare (11 ∷ tail)
+
+abbrev pub signature : Bool → Signature
+signature level = record {
+  parameters = [ i32, i32, i32, i32 ] ++ elim level [ true ↦ [ i32 ] | false ↦ [] ];
+  results = [ i32 ];
+}
+
+abbrev pass : Bool → List ℕ → List ℕ
+pass level tail =
+    [ 32, 0, 32, 1, 32, 2, 32, 3 ] ++ elim level [ true ↦ 32 ∷ 4 ∷ tail | false ↦ tail ]
+
+abbrev pub wrapper : Bool → ℕ → Code
+wrapper level body = record {
+  locals = [];
+  code = [ 65, 128, 10, 36, 1 ] ++ bounds 0 1 (bounds 2 3 (separate (pass level [ 16, body, 11 ])));
+}
+
+abbrev pub Port : Module → List ℕ → Bool → ℕ → Type 0
+Port m name level body =
+    (entry : ℕ) × Exported m.exports name entry
+    × Callee m entry (signature level) (wrapper level body)
+    × (body < 128)
+
+abbrev pub forwarding : FunctionId → Body
+forwarding id =
+    assign 7 (extract (copy 0) 0 1)
+    ⨾ assign 5 (extract (copy 0) 0 0)
+    ⨾ assign 3 (construct (generic 1) 0 [ copy 5, copy 7 ])
+    ⨾ assign 7 (extract (copy 1) 0 1)
+    ⨾ assign 5 (extract (copy 1) 0 0)
+    ⨾ assign 4 (construct (generic 2) 0 [ copy 5, copy 7 ])
+    ⨾ call 2 (function id []) [ copy 3, copy 4, constant (integer u32) 0 ]
+    ⨾ return (copy 2)
+    ⨾ skip
+
+abbrev pub forward-code : ℕ → Code
+forward-code index = record {
+  locals = [ i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i64 ];
+  code = [ 32, 1, 33, 11, 32, 0, 33, 9, 32, 9, 32, 11, 33, 6, 33, 5, 32, 3, 33, 11, 32, 2, 33, 9,
+      32, 9, 32, 11, 33, 8, 33, 7, 32, 5, 32, 6, 32, 7, 32, 8, 65, 0, 16, index, 33, 4, 32, 4, 15,
+      0, 11 ];
+}
+
+abbrev tail-layout : List ℕ
+tail-layout = [ 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1 ]
+
+mod _ (linked : Instance → ℕ → List ℕ → ℕ → Type 0) (id : FunctionId) (index : ℕ)
+    (small : index < 128)
+    (target : linked (record { id = id; generic_args = [] }) index [ 2, 2, 1 ] 1) where
+  forward-emits : {maps : MapSites} (ctx : Running)
+      → Emits 1
+          (CallSite ctx linked, maps)
+          (Unit {0})
+          (Unit {0})
+          (Unit {0})
+          ([ 2, 2 ] ++ tail-layout)
+          19 []
+          (forwarding id)
+          (forward-code index).code
+          []
+  forward-emits ctx = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      sets (picks omega omega (byte omega)) (byte omega) refl omega (
+        constructs {width = 2} (scalars omega)
+          (one-pushed (copied refl (one-get (byte omega) no-gets))
+            (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
+          (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+          (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+            sets (picks omega omega (byte omega)) (byte omega) refl omega (
+              constructs {width = 2} (scalars omega)
+                (one-pushed (copied refl (one-get (byte omega) no-gets))
+                  (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
+                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                (calls
+                  (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) (
+                    one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) (
+                      one-pushed (literally (positive omega omega λ last. absurd omega))
+                        none-pushed)))
+                  (byte small) (place-one no-sets (byte omega)) refl omega
+                  (record { id = id; generic_args = [] }, λ _. refl, target)
+                  (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))))
+
+  pub forward-row :
+      {m : Module} {program : Program} {platform : Platform} {Good : Store → Memory → Type 0}
+      {root : Instance} {i : ℕ} (f : Function)
+      → program.functions root.id ≡ some f
+      → f.body ≡ forwarding id
+      → Callee m i (signature false) (forward-code index)
+      → Row program platform linked Good (Unit {0}) (Unit {0}) (Unit {0}) m root i [ 2, 2 ] 1
+  forward-row f found same code = (f, signature false, forward-code index, [], tail-layout, found,
+      code, refl, refl, λ ctx _. rw same (forward-emits ctx))
+
+abbrev pub compress : List ℕ
+compress = [ 99, 111, 109, 112, 114, 101, 115, 115 ]
+
+abbrev pub compress-level : List ℕ
+compress-level = compress ++ [ 95, 108, 101, 118, 101, 108 ]
+
+abbrev pub decompress : List ℕ
+decompress = 100 ∷ 101 ∷ compress
+
+abbrev at : Store → List ℕ → List ℕ → Config
+at st ls code = active (frame 1 code [] ls []) [] st
+
+heap-base : {tail : List ℕ} → Signed32 5 (128 ∷ 128 ∷ 128 ∷ 40 ∷ tail) 83886080 tail
+heap-base =
+    more omega omega omega
+      (more omega omega omega (more omega omega omega (positive omega omega λ last. absurd omega)))
+
+checked : {m : Module} (st : Store) (ls tail : List ℕ) (i j p n : ℕ)
+    → i < 128
+    → j < 128
+    → get_elem? ls i ≡ some p
+    → get_elem? ls j ≡ some n
+    → length st.memory ≡ pages st.memory * 65536
+    → pages st.memory ≤ 8192
+    → Within st p n
+    → Reaches m (at st ls (bounds i j tail)) (at st ls tail)
+checked st ls tail i j p n si sj ptr size exact limit fits =
+    then (plain (get-local (byte si) ptr)) (
+      then (plain (literal stack-base)) (
+        then (plain (binary-step lt32 (grind fits.0))) (
+          then (if-skipped refused) (
+            then (plain (get-local (byte si) ptr)) (
+              then (memory-size (byte omega)) (
+                then (plain (literal (positive omega omega λ last. absurd omega))) (
+                  then (plain (binary-step shl32 refl)) (
+                    then (plain (binary-step gtu32 (grind (limit, exact, fits.1)))) (
+                      then (if-skipped refused) (
+                        then (plain (get-local (byte sj) size)) (
+                          then (memory-size (byte omega)) (
+                            then (plain (literal (positive omega omega λ last. absurd omega))) (
+                              then (plain (binary-step shl32 refl)) (
+                                then (plain (get-local (byte si) ptr)) (
+                                  then (plain (binary-step sub32 refl)) (
+                                    then (plain (binary-step gtu32 (grind (limit, exact, fits.1))))
+                                      (then (if-skipped refused) (
+                                        then (plain (get-local (byte si) ptr)) (
+                                          then (plain (get-local (byte sj) size)) (
+                                            then
+                                              (plain (binary-step {z = p + n} add32 (grind fits.2)))
+                                              (then (plain (literal heap-base)) (
+                                                then (plain (binary-step gtu32 (grind fits.2))) (
+                                                  then (if-skipped refused)
+                                                    here)))))))))))))))))))))))
+
+abbrev context : Context
+context = context-with [] true [] (signature false) []
+
+compared : {tail : List ℕ} → Expression context [ [], [], [ i32 ] ] 11 (compare tail) [] [] tail
+compared = next (get (byte omega) refl) (
+    next (get (byte omega) refl) (
+      next (get (byte omega) refl) (
+        next (binary-op add32) (
+          next (binary-op lt32) (
+            next (get (byte omega) refl) (
+              next (get (byte omega) refl) (
+                next (get (byte omega) refl) (
+                  next (binary-op add32) (
+                    next (binary-op lt32)
+                      (next (binary-op and32) (if-then (next trap end) end)))))))))))
+
+guarded : {tail : List ℕ}
+    → Expression context [ [], [ i32 ] ] 11 ([ 32, 1, 4, 64 ] ++ compare (11 ∷ tail)) [] [] tail
+guarded = next (get (byte omega) refl) (if-then compared end)
+
+apart : {m : Module} (st : Store) (p n q k : ℕ) (extra tail : List ℕ)
+    → Within st p n
+    → Within st q k
+    → Disjoint p n q k
+    → Reaches m (at st (p ∷ n ∷ q ∷ k ∷ extra) (separate tail)) (at st (p ∷ n ∷ q ∷ k ∷ extra) tail)
+apart st p n q zero extra tail a b dis =
+    then (plain (get-local (byte omega) refl)) (then (if-skipped guarded) here)
+apart st p zero q (suc k) extra tail a b dis = then (plain (get-local (byte omega) refl)) (
+    then (if-taken guarded omega)
+      (then (plain (get-local (byte omega) refl)) (then (if-skipped compared) (then close here))))
+apart st p (suc n) q (suc k) extra tail a b dis =
+    let safe : q < p + suc n → p < q + suc k → ⊥ = λ l r. cover l r (ltb p q) refl in
+    then (plain (get-local (byte omega) refl)) (
+      then (if-taken guarded omega) (
+        then (plain (get-local (byte omega) refl)) (
+          then (if-taken compared omega) (
+            then (plain (get-local (byte omega) refl)) (
+              then (plain (get-local (byte omega) refl)) (
+                then (plain (get-local (byte omega) refl)) (
+                  then (plain (binary-step {z = p + suc n} add32 (grind a.2))) (
+                    then (plain (binary-step lt32 refl)) (
+                      then (plain (get-local (byte omega) refl)) (
+                        then (plain (get-local (byte omega) refl)) (
+                          then (plain (get-local (byte omega) refl)) (
+                            then (plain (binary-step {z = q + suc k} add32 (grind b.2))) (
+                              then (plain (binary-step lt32 refl)) (
+                                then (plain (binary-step and32 (grind safe))) (
+                                  then (if-skipped refused)
+                                    (then close (then close here)))))))))))))))))
+  where
+    cover : q < p + suc n → p < q + suc k → (b : Bool) → ltb p q ≡ b → ⊥
+    cover l r true e = dis q (grind (l, e)) grind
+    cover l r false e = dis p grind (grind (r, e))
+
+abbrev pub heap : ℕ → List ℕ → Store
+heap cursor memory = record { globals = [ stack-top, cursor ]; memory = memory }
+
+abbrev extra : Bool → ℕ → List ℕ
+extra false x = []
+extra true x = [ x ]
+
+abbrev pub arguments : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+arguments level p n q k x = p ∷ n ∷ q ∷ k ∷ extra level x
+
+abbrev pub widths : Bool → List ℕ
+widths level = 2 ∷ 2 ∷ extra level 1
+
+abbrev slice : Concrete → ℕ → ℕ → ℕ → Value
+slice ty id p n =
+    aggregate ty 0
+      (to_values [ pointer (record { address = p; provenance = to_block id }), int u32 (pos n) ])
+
+abbrev pub values : Bool → Concrete → Concrete → ℕ → ℕ → ℕ → ℕ → ℕ → List Value
+values level a b p n q k x =
+    slice a 0 p n ∷ slice b 1 q k ∷ elim level [ true ↦ [ int u32 (pos x) ] | false ↦ [] ]
+
+slice-words :
+    (ty : Concrete) (id p n : ℕ) → p + n ≤ 83886080 → words (slice ty id p n) ≡ some [ p, n ]
+slice-words ty id p n fits =
+    let a : ltb p 4294967296 ≡ true = grind fits in
+    let b : ltb n 4294967296 ≡ true = grind fits in simp (a, b)
+
+passed : (level : Bool) (a b : Concrete) (p n q k x : ℕ)
+    → p + n ≤ 83886080
+    → q + k ≤ 83886080
+    → x < 4294967296
+    → Passed (values level a b p n q k x) (widths level) (arguments level p n q k x)
+passed false a b p n q k x l r small =
+    one-passed (slice-words a 0 p n l) refl refl
+      (one-passed (slice-words b 1 q k r) refl refl none-passed)
+passed true a b p n q k x l r small =
+    let ok : ltb x 4294967296 ≡ true = grind small in
+    let last : words (int u32 (pos x)) ≡ some [ x ] = simp ok in
+    one-passed (slice-words a 0 p n l) refl refl
+      (one-passed (slice-words b 1 q k r) refl refl (one-passed last refl refl none-passed))
+
+push : {m : Module} (level : Bool) (st : Store) (p n q k x : ℕ) (tail : List ℕ)
+    → Reaches m (at st (arguments level p n q k x) (pass level tail)) (
+        active
+          (frame 1 tail (pile (arguments level p n q k x) []) (arguments level p n q k x) [])
+          [] st)
+push false st p n q k x tail = then (plain (get-local (byte omega) refl)) (
+    then (plain (get-local (byte omega) refl)) (
+      then (plain (get-local (byte omega) refl)) (then (plain (get-local (byte omega) refl)) here)))
+push true st p n q k x tail = then (plain (get-local (byte omega) refl)) (
+    then (plain (get-local (byte omega) refl)) (
+      then (plain (get-local (byte omega) refl)) (
+        then (plain (get-local (byte omega) refl))
+          (then (plain (get-local (byte omega) refl)) here))))
+
+start : {m : Module} (level : Bool) (body cursor p n q k x : ℕ) (memory : List ℕ)
+    → length memory ≡ pages memory * 65536
+    → pages memory ≤ 8192
+    → Within (heap 1280 memory) p n
+    → Within (heap 1280 memory) q k
+    → Disjoint p n q k
+    → Reaches m (at (heap cursor memory) (arguments level p n q k x) (wrapper level body).code) (
+        active
+          (frame 1
+            [ 16, body, 11 ]
+            (pile (arguments level p n q k x) [])
+            (arguments level p n q k x)
+            [])
+          []
+          (heap 1280 memory))
+start level body cursor p n q k x memory exact limit input output dis =
+    let st = heap 1280 memory in
+    let ls = arguments level p n q k x in
+    let args = pass level [ 16, body, 11 ] in
+    then (plain (literal (more omega omega omega (positive omega omega λ last. absurd omega)))) (
+      then (global-set (byte omega) omega) (
+        join
+          (checked st ls (bounds 2 3 (separate args)) 0 1 p n omega omega refl refl exact limit
+            input)
+          (join (checked st ls (separate args) 2 3 q k omega omega refl refl exact limit output) (
+            join (apart st p n q k (extra level x) args input output dis)
+              (push level st p n q k x [ 16, body, 11 ])))))
+
+finish :
+    {m : Module} {name : List ℕ} {entry body : ℕ} (level : Bool) (p n q k x : ℕ)
+    (before after : Store) (v : Value) (ws : List ℕ)
+    → Exported m.exports name entry
+    → Callee m entry (signature level) (wrapper level body)
+    → ResultWords 1 v ws
+    → Reaches m
+        (at before (arguments level p n q k x) (wrapper level body).code)
+        (active (frame 1 [ 11 ] (pile ws []) (arguments level p n q k x) []) [] after)
+    → (answer budget : ℕ) × (word v ≡ some answer)
+      × Invocation m name (arguments level p n q k x) budget before [ answer ] after
+finish level p n q k x before after v [] exported wrap is path = absurd (omega is.1)
+finish level p n q k x before after v (a ∷ b ∷ ws) exported wrap is path = absurd (omega is.1)
+finish false p n q k x before after v [ y ] exported wrap is path =
+    let run = counted (join path (then (out by-end) here)) in
+    (y, run.0, one-word v y is.0, invocation exported wrap refl run.1)
+finish true p n q k x before after v [ y ] exported wrap is path =
+    let run = counted (join path (then (out by-end) here)) in
+    (y, run.0, one-word v y is.0, invocation exported wrap refl run.1)
+
+pub data Helper (m : Module) (i : ℕ) (f : Function) : List ℕ → ℕ → Type 0 where
+  measure : Length m i f → Helper m i f [ 2 ] 1
+  transfer : SliceCopy m i f → Helper m i f [ 2, 2 ] 1
+  binary : BinaryLeaf m i f → Helper m i f [ 1, 1 ] 1
+
+helper-leaf : {m : Module} {i : ℕ} {f : Function} {sizes : List ℕ} {width : ℕ}
+    → Helper m i f sizes width
+    → Leaf m i f sizes width
+helper-leaf {f = f} (measure checked) = length-leaf {f = f} checked
+helper-leaf {f = f} (transfer checked) = copy-leaf {f = f} checked
+helper-leaf {f = f} (binary checked) = binary-leaf {f = f} checked
+
+mod _ (m : Module) (program : Program) (platform : Target)
+    (built : program.declarations.target ≡ wasm_js) (linked : Instance → ℕ → List ℕ → ℕ → Type 0)
+    (memory : List ℕ) (p n q k : ℕ) where
+  abbrev initial : Store
+  initial = heap 1280 memory
+
+  abbrev pub Checked : Type 0
+  Checked =
+      Table program (platform, pages memory) built linked (Buffered initial p n q k) (Unit {0})
+        {m = m} (λ _ st mem good. stacked-backs st mem good.3) (Unit {0})
+        (λ _. buffered-keep initial p n q k) (Unit {0})
+        (λ _. buffered-reserve initial p n q k platform) λ _. buffered-ops initial p n q k
+
+  abbrev pub Rows : Type 0
+  Rows =
+      (callee : Instance) (i : ℕ) (sizes : List ℕ) (width : ℕ)
+      → linked callee i sizes width
+      → ((f : Function) × (program.functions callee.id ≡ some f) × Helper m i f sizes width)
+        ⊎ Row program (platform, pages memory) linked (Buffered initial p n q k) (Unit {0})
+            (Unit {0}) (Unit {0}) m callee i sizes width
+
+  pub with-helpers : Rows → Checked
+  with-helpers rows callee i sizes width link = elim (rows callee i sizes width link) [
+    | inl supplied ↦
+        leaf-row {program = program} {platform = (platform, pages memory)} {linked = linked}
+          {Good = Buffered initial p n q k} {callee = callee} {f = supplied.0} supplied.1
+          (helper-leaf supplied.2)
+    | inr row ↦ row
+  ]
+
+  pub refines :
+      (name : List ℕ) (level : Bool) (body cursor x steps : ℕ) (root : Instance) (a b : Concrete)
+      (mem' : Memory) (v : Value)
+      → Port m name level body
+      → linked root body (widths level) 1
+      → Checked
+      → Bytewise initial
+      → length memory ≡ pages memory * 65536
+      → pages memory ≤ 8192
+      → Within initial p n
+      → Within initial q k
+      → Disjoint p n q k
+      → x < 4294967296
+      → Ends program
+          (platform, pages memory)
+          steps
+          (buffers initial p n q k)
+          (enter program (request root (values level a b p n q k x) (scalar (integer signed))))
+          mem' v
+      → (st' : Store) × (answer budget : ℕ) × (word v ≡ some answer)
+        × Invocation m name (arguments level p n q k x) budget (heap cursor memory) [ answer ] st'
+        × Buffered initial p n q k st' mem'
+        × (stack-pointer st' ≡ some stack-top)
+  refines name level body cursor x steps root a b mem' v port root-at table bytes exact limit input
+        output dis fits ran =
+      let called =
+        links program (platform, pages memory) built linked (Buffered initial p n q k) (Unit {0})
+          {m = m} (λ _ st mem good. stacked-backs st mem good.3) (Unit {0})
+          (λ _. buffered-keep initial p n q k) (Unit {0})
+          (λ _. buffered-reserve initial p n q k platform) (λ _. buffered-ops initial p n q k) table
+          (suc steps) in
+      let ls = arguments level p n q k x in
+      let landed =
+        called root body (widths level) 1 root-at steps omega (values level a b p n q k x) ls
+          (scalar (integer signed)) (buffers initial p n q k) mem' v initial
+          (passed level a b p n q k x input.2 output.2 fits)
+          (buffered-start initial p n q k refl bytes input output dis) ran 1 [ body, 11 ] [ 11 ] []
+          ls [] [] (byte port.3) in
+      let result =
+        finish level p n q k x (heap cursor memory) landed.0 v landed.1 port.1 port.2 landed.2.0
+          (join (start level body cursor p n q k x memory exact limit input output dis) landed.3) in
+      (landed.0, result.0, result.1, result.2, result.3, landed.4, landed.5)

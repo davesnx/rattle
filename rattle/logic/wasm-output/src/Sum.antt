@@ -36,10 +36,11 @@ from RattleWasmOutput.Host use Bytewise, host-backs, host-memory
 from RattleWasmOutput.Linking use Table, links, passed-at
 from RattleWasmOutput.Operators use Aimed, added-unsigned, added-word, less-word, subtracted-word
 from RattleWasmOutput.Rules use
-    Backs, Emits, assigns, blocks, calls, casts, checks, computes, conds, copied, counted, deeper,
-    done, ended, exits, found, function-returns, here, join, literally, loads, loops, moves,
-    no-gets, none-passed, none-pushed, one-get, one-passed, one-pushed, picks, returns, sets,
-    then as step, through, through-pointer, total, worded
+    Backs, CallSite, Emits, MapSites, assigns, blocks, calls, casts, checks, computes, conds,
+    copied, counted, deeper, done, ended, exits, found, function-returns, here, join, literally,
+    loads, loops, monomorphic, moves, no-gets, no-sets, none-passed, none-pushed, one-get,
+    one-passed, one-pushed, picks, place-one, returns, sets, then as step, through, through-pointer,
+    total, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, words
 from native.Decide use ℕ_discrete
@@ -259,9 +260,14 @@ sum-function slice len = record {
 abbrev layout : List ℕ
 layout = [ 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 
-sum-emits : (slice : Ty) (len : FunctionId)
-    → Emits (Linked len) (Unit {0}) ⊥ ⊥ layout 22 [] (sum-function slice len).body sum-code []
-sum-emits slice len =
+sum-emits : {maps : MapSites} (context : Running) (slice : Ty) (len : FunctionId)
+    → Emits 1
+        (CallSite context (Linked len), maps)
+        (Unit {0})
+        ⊥ ⊥ layout 22 []
+        (sum-function slice len).body
+        sum-code []
+sum-emits ctx slice len =
     assigns (literally (positive omega omega λ last. absurd omega)) (byte omega) refl omega (
       assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega (
         blocks block-typed
@@ -270,14 +276,14 @@ sum-emits slice len =
               calls
                 (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
                   none-pushed)
-                (byte omega) (byte omega) refl omega (refl, refl, refl)
+                (byte omega) (place-one no-sets (byte omega)) refl omega (monomorphic ctx)
                 (computes less-word (copied refl (one-get (byte omega) no-gets))
                   (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
                   (conds (copied refl (one-get (byte omega) no-gets)) taken-typed otherwise-typed
                     (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
                       assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
-                        sets (picks omega (byte omega)) (byte omega) refl omega (
-                          sets (picks omega (byte omega)) (byte omega) refl omega (
+                        sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                          sets (picks omega omega (byte omega)) (byte omega) refl omega (
                             checks {ls' = [ [], [], [], [ i32 ] ]} subtracted-word
                               (copied refl (one-get (byte omega) no-gets))
                               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
@@ -310,13 +316,15 @@ sum-emits slice len =
                                           (byte omega) refl omega omega omega done)))))))))))
                     (exits (byte omega) (through (deeper found))) done)))))
           (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
-            (returns (copied refl (one-get (byte omega) no-gets))))))
+            (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))))
 
 table :
     (program : Program) (platform : Platform) (slice : Ty) (len : FunctionId) (st : Store)
     (built : program.declarations.target ≡ wasm_js)
     → program.functions len ≡ some (len-function slice)
-    → Table program platform built
+    → Table program
+        (platform, 0)
+        built
         (Linked len)
         (λ st' mem. (st' ≡ st) × Backs st' mem)
         (Unit {0})
@@ -327,15 +335,16 @@ table :
         ⊥
         (λ may. absurd may)
         λ may. absurd may
-table program platform slice len st built has id position sizes link = (len-function slice, binary,
-    len-entry, [], [ 1 ], ap program.functions link.0 ∙ has, refl,
-    subst (λ x. Callee sum-module x binary len-entry) (sym link.1) (callee refl refl refl), refl,
-    omega (ap total link.2),
-    subst
-      (λ s.
-        Emits (Linked len) (Unit {0}) ⊥ ⊥ (s ++ [ 1 ]) (total s + length (zeros len-locals)) []
-          (len-function slice).body len-code [])
-      (sym link.2) (len-emits slice len))
+table program platform slice len st built has id position sizes width link = (len-function slice,
+    binary, len-entry, [], [ 1 ], ap program.functions link.0 ∙ has,
+    subst (λ x. Callee sum-module x binary len-entry) (sym link.1) (callee refl refl refl),
+    sym link.4, omega (ap total link.2),
+    λ context _.
+      subst
+        (λ s.
+          Emits 1 (CallSite context (Linked len), _) (Unit {0}) ⊥ ⊥ (s ++ [ 1 ])
+            (total s + length (zeros len-locals)) [] (len-function slice).body len-code [])
+        (sym link.2) (len-emits slice))
 
 abbrev name : List ℕ
 name = [ 115, 117, 109 ]
@@ -429,7 +438,7 @@ Refines bytes =
         → p ≤ pages st.memory * 65536
         → n ≤ pages st.memory * 65536 - p
         → Bytewise st
-        → Ends program platform steps (host-memory st p n)
+        → Ends program (platform, 0) steps (host-memory st p n)
             (run_function context (sum-function slice len) [ given ]) mem' v
         → (k budget : ℕ) × (word v ≡ some k)
           × Invocation sum-module name [ p, n ] budget st [ k ] st)
@@ -439,15 +448,15 @@ refines = (sum-decodes, sum-valid,
     λ program platform context slice len st given v p n steps mem' built aimed has is above small
         within fits bytewise run.
       let landed =
-        function-returns program platform context aimed {m = sum-module}
+        function-returns program (platform, 0) context aimed {m = sum-module}
           (λ st' mem. (st' ≡ st) × Backs st' mem) (Unit {0}) (λ _ st' mem good. good.1) ⊥
           (λ may. absurd may) ⊥ (λ may. absurd may) (λ may. absurd may)
           {ls = p ∷ n ∷ zeros sum-locals} {cs = [ frame 1 [ 11 ] [] [ p, n ] [] ]} {st = st}
           (sum-function slice len) [ given ] v (Linked len) steps
-          (links program platform built (Linked len) (λ st' mem. (st' ≡ st) × Backs st' mem)
+          (links program (platform, 0) built (Linked len) (λ st' mem. (st' ≡ st) × Backs st' mem)
             (Unit {0}) (λ _ st' mem good. good.1) ⊥ (λ may. absurd may) ⊥ (λ may. absurd may)
             (λ may. absurd may) (table program platform slice len st built has) steps)
-          omega (sum-emits slice len)
+          omega (sum-emits context slice len)
           (passed-at (one-passed is refl refl none-passed)
             [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ] (zeros sum-locals))
           (refl, host-backs st p n bytewise (grind (within, fits))) run in

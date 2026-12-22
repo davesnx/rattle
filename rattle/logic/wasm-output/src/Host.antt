@@ -19,7 +19,7 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev cell : List ℕ → ℕ → Byte
+abbrev pub cell : List ℕ → ℕ → Byte
 cell [] _ = uninit
 cell (b ∷ _) zero = byte b no_provenance
 cell (_ ∷ rest) (suc i) = cell rest i

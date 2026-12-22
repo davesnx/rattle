@@ -24,6 +24,16 @@ rattle_logic(
 )
 
 rattle_logic(
+    name = "wasm_output_logic",
+    base = ":front_logic",
+    libraries = {
+        "//logic/wasm": "RattleWasm",
+        "//logic/wasm-output": "RattleWasmOutput",
+    },
+    visibility = ["//visibility:public"],
+)
+
+rattle_logic(
     name = "backend_logic",
     tags = ["manual"],
     libraries = {
@@ -85,6 +95,16 @@ rattle_logic(
         "//compiler/backend/refinement/model/process": "RattleX86Process",
     },
     visibility = ["//visibility:public"],
+)
+
+rattle_logic(
+    name = "wasm_cli_logic",
+    base = ":logic",
+    libraries = {
+        "//logic/wasm": "RattleWasm",
+        "//logic/wasm-output": "RattleWasmOutput",
+    },
+    visibility = ["//compiler/cli/rattle:__pkg__"],
 )
 
 # For tests, so that an edit of these libraries proves nothing else again.

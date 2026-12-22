@@ -13,7 +13,7 @@ pub mod Preserved
 pub mod Jumping
 pub mod Numbers
 pub mod Running
-from Rattle.wasm.crate.proofs.Bridge use decodes-of
+from Rattle.wasm.crate.proofs.Bridge use decodes-of, matched-model
 from Rattle.wasm.crate.proofs.Unique use no-opener, plain-of
 from Rattle.wasm.crate.proofs.Jumping use at-all, at-prefix, jumps-cons, jumps-join, jumps-none,
     jumps-one, jumps-set, jumps-unset, middle-at, plain-jumped, set-at-middle, set-middle
@@ -21,7 +21,7 @@ from Rattle.wasm.crate.proofs.Decoding use block-at, if-at, loop-at, br-at, br-i
     plain-at
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_reverse
 from Rattle.wasm.crate.proofs.Stack use
-    empty-of-length, empty-of-short, holds-block, holds-unit, nested-body, none-of, not-ended,
+    empty-of-length, empty-of-short, holds-block, holds-unit, labels-snoc, nested-body, none-of, not-ended,
     result-types, holds-empty, holds-nil, holds-start, take-snoc, take-get, take-all, holds-popped,
         holds-pushed,
         select-holds, stopped,
@@ -30,6 +30,8 @@ from Rattle.wasm.crate.proofs.Stack use
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.wasm.crate.needs use
+    validate-check_arm-returns-goal, validate-outer_labels-returns-goal,
+    validate-outer_labels-returns-then-depth-eq0-goal,
     impl-Module-a-read_memory-returns-goal, binary-impl-Reader-a-initializer-returns-goal,
     impl-Module-a-read_globals-loop-entry-init-goal,
     impl-Module-a-read_globals-loop-entry-preserved-goal,
@@ -86,7 +88,7 @@ from Rattle.core.specs.Numbers.Bits use of_little_endian
 from RattleWasm.Typing use Scalar, begun, blocked, close, end, if-elsed, if-thened, looped, push,
     results-of, branched, branched-if, discard, leave, select, stepped, trap
 from RattleLanguage.Target use address_space
-from Rattle.wasm.specs use Sections, Typed, empty,
+from Rattle.wasm.specs use Sections, Typed, empty, empty-label, outer-labels,
     target-in, targets-in, has-memory, Ops, Holds, Popped, Ready,
     block-scalar, stop-byte, branch-types, scalar,
     stacked, At, Jumped, Jumps, checker-context, if-else, if-plain, labels-of,
@@ -601,6 +603,25 @@ pub kind-of : {old new : List ℕ} {ty : ValueType}
     → Kind old ty new
 kind-of (inl case) = rw (case.1, case.0) kind-i32
 kind-of (inr case) = rw (case.1, case.0) kind-i64
+
+pub validate-outer_labels-returns-then-depth-eq0 {𝓁} : validate-outer_labels-returns-then-depth-eq0-goal {𝓁}
+validate-outer_labels-returns-then-depth-eq0 w = rw w.if-depth-eq0.is w.new.ensures.value
+
+pub validate-outer_labels-returns {𝓁} : validate-outer_labels-returns-goal {𝓁}
+validate-outer_labels-returns w =
+    let step : w.args.depth ≡ suc (w.args.depth - 1) = omega in
+    w.push.ensures.value ∙ (rw (w.outer_labels-labels.ensures.value, w.empty_label.ensures.value)
+      (sym (ap outer-labels step)))
+
+pub validate-check_arm-returns {𝓁} : validate-check_arm-returns-goal {𝓁}
+validate-check_arm-returns w =
+    let labels = labels-snoc (outer-labels w.args.depth) empty-label w.args.results.now in
+    let accepted = rw w.in-Ok.is at w.expression-ended.ensures.value in
+    let locals : w.to_vec.result ≡ w.args.locals.now = equal_clones _ _ w.to_vec.ensures.value in
+    let results : w.to_vec-2.result ≡ w.args.results.now = equal_clones _ _ w.to_vec-2.ensures.value in
+    let ended : w.in-Ok.field-0 ≡ w.args.alternate = grind_qf in
+    rw (sym labels) (rw (locals, results, ended, w.push.ensures.value, w.outer_labels.ensures.value,
+      w.empty_label-label.ensures.value) at accepted.6)
 
 pub validate-declare-loop-group-init {𝓁} : validate-declare-loop-group-init-goal {𝓁}
 validate-declare-loop-group-init known =
@@ -1534,7 +1555,7 @@ validate-body-returns known =
       rw (← kept, results, labels, not-ended _ armed) at closes,
       grind (sizes, coded, jumped, known.new-2.ensures.value, known.new-3.ensures.value),
       rw (← kept, results, known.new-2.ensures.value) at
-        facts _ no-ops)
+        facts _ no-ops, refl)
 
 pub impl-Module-a-read_code-loop-index-init {𝓁} : impl-Module-a-read_code-loop-index-init-goal {𝓁}
 impl-Module-a-read_code-loop-index-init known =
@@ -1547,7 +1568,7 @@ impl-Module-a-read_code-loop-index-preserved known =
     let (count, xs, items, tys, bodies) = known.loop-index.invariant in
     let (_, _, size, fits, inner, rest, _) =
       rw known.in_ok-input.is at known.window-input.ensures.value in
-    let (s, at-function, at-type, declared, _, header, locals, decoded, checked, sized, jumps) =
+    let (s, at-function, at-type, declared, _, header, locals, decoded, checked, sized, jumps, encoded) =
       rw known.in_ok-body.is at known.body-body.ensures.value in
     let empty = rw known.in_ok-finish.is at known.finish.ensures.value in
     let body = known.in_ok-body.field-0 in
@@ -1557,7 +1578,7 @@ impl-Module-a-read_code-loop-index-preserved known =
         known.borrow-window.new.bytes.now =
       rw rest
         (code-item {declared = declared} {s = s} size fits (rw inner at header) at-type locals
-          (rw empty at decoded) (rw empty at checked) sized jumps) in
+          (rw empty at decoded) (rw empty at checked) sized jumps encoded) in
     let typed : map (λ item. item.ty) (xs ++ [ body ])
         ≡ take (suc known.loop-index.index) known.args.self.old.functions =
       map-append (λ item. item.ty) xs [ body ] ∙ ap (λ it. it ++ [ body.ty ]) tys
@@ -1818,8 +1839,9 @@ impl-Module-a-validate-returns-2 known =
       ] in
     let sized = rw (known.len-3.ensures.value, known.len-4.ensures.value) at known.if-len-len.is in
     let (model, decoding, matched, valid) = decodes-of ended counted sized in
+    let same = matched-model {runtime = known.loop-input.module} {m = model} matched in
     (header, known.loop-input.last, known.loop-input.data_count, ended, sized, counted,
-      model, rw (sym header) at decoding, matched, valid,
+      rw (sym header, same) at decoding, rw same at matched, rw same at valid,
       typed-of {m = known.loop-input.module} (sections-coded ended) sized)
 
 pub validate-impl-Checker-target-returns {𝓁} : validate-impl-Checker-target-returns-goal {𝓁}

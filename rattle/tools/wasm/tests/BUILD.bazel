@@ -123,6 +123,25 @@ verdict_test(
     program = ":replay",
 )
 
+rattle_binary(
+    name = "core_driver",
+    srcs = ["src/core_driver.rt"],
+    logic = "//tools/wasm:wasm_logic",
+    root = "src/core_driver.rt",
+    deps = [
+        "//library/std",
+        "//tools/wasm",
+    ],
+)
+
+sh_binary(
+    name = "core",
+    srcs = ["core.mjs"],
+    args = ["$(rootpath :core_driver)"],
+    data = [":core_driver"],
+    tags = ["manual"],
+)
+
 sh_binary(
     name = "compare",
     srcs = ["compare.mjs"],

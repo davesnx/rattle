@@ -8,10 +8,13 @@ from Prim.Native.Nat use ℕ, ◌≤◌
 from RattleDenotation.Context use Context as Running
 from RattleDenotation.Denotation use run_function
 from RattleDenotation.Program use Program
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout.Shapes use aggregate_layout, array_shape
 from RattleLanguage.Syntax use
-    Function, assign, cast, constant, copy, deref, int, load, operand, raw_pointer, return, skip,
-    store, u32, u8, with_storage, ◌⨾◌
-from RattleLanguage.Target use Target as Platform
+    Function, Place, array, assign, cast, constant, copy, deref, field_of, int, load, operand,
+    raw_pointer, return, skip, store, u16, u32, u8, with_storage, ◌⨾◌
+from RattleLanguage.Target use Target as Platform, wasm_js
+from RattleLanguage.Types use array_of, scalar
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 from RattleWasm.Binary use byte, continued, more, positive, terminal, terminal64
@@ -31,11 +34,12 @@ from RattleWasm.Typing use
 from RattleWasmOutput.First use stack-base
 from RattleWasmOutput.Host use Bytewise
 from RattleWasmOutput.Linking use passed-at
-from RattleWasmOutput.Operators use Aimed, byte-storage
+from RattleWasmOutput.Operators use
+    Aimed, Locates, byte-storage, full, half, member, numeric, root-place, store-number
 from RattleWasmOutput.Rules use
-    Emits, assigns, bytely, casts, copied, counted, done, falling, falls-assign, falls-store,
-    falls-through, framed, function-lands, loads, narrows, no-gets, none-passed, one-get,
-    one-passed, puts, returns, sets, through-pointer
+    Emits, Sites, added, assigns, bytely, casts, copied, counted, done, framed, function-lands,
+    immediate, load-at, loads, loads-wide, narrows, no-gets, none-passed, one-get, one-passed, puts,
+    puts-wide, returns, sets, store-at, through-pointer
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Stack use Stacked, stacked-backs, stacked-keep, stacked-ops, stacked-reserve
 from RattleWasmOutput.Words use word, word-words
@@ -100,21 +104,18 @@ slot-function = record {
       ⨾ skip;
 }
 
-slot-emits :
-    Emits
-      (λ _ _ _. ⊥)
-      (Unit {0})
-      (Unit {0})
-      (Unit {0})
-      [ 1, 1, 1, 1, 1, 1 ]
-      16 [] slot-function.body slot-code []
-slot-emits =
-    framed {ls' = [ [ i32 ] ]} tt byte-storage (byte omega)
+slot-emits : {sites : Sites}
+    → Emits 1 sites
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        [ 1, 1, 1, 1, 1, 1 ]
+        16 [] slot-function.body slot-code []
+slot-emits {sites} =
+    framed {ls' = [ [ i32 ] ]} tt (byte-storage sites.1.1) (byte omega)
       (more omega omega omega (positive omega omega λ last. absurd omega)) overflow (byte omega)
       (positive omega omega λ last. absurd omega) (byte omega) (byte omega) (byte omega) refl omega
-      (falls-store (
-        falls-assign refl
-          (falls-assign refl (falls-store (falls-assign refl (falls-assign refl falls-through))))))
+      omega
       (puts tt (through-pointer (copied refl (one-get (byte omega) no-gets)))
         (bytely (positive omega omega λ last. absurd omega) omega)
         (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
@@ -133,8 +134,76 @@ slot-emits =
                 (byte omega) refl omega
                 (sets (casts (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
                   done))))))
-      falling (byte omega) (positive omega omega λ last. absurd omega) (byte omega)
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (byte omega) (positive omega omega λ last. absurd omega) (byte omega)
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
+
+pub wide-access : {sites : Sites}
+    → Emits 1 sites ⊥ ⊥
+        (Unit {0})
+        [ 1, 1, 1, 1 ]
+        4 []
+        (assign 2 (load (deref (copy 0) (int u16)))
+          ⨾ store (deref (copy 1) (int u16)) (copy 2)
+          ⨾ assign 3 (load (deref (copy 0) (int u32)))
+          ⨾ store (deref (copy 1) (int u32)) (copy 3)
+          ⨾ return (copy 3)
+          ⨾ skip)
+        [ 32, 0, 47, 0, 0, 33, 2, 32, 1, 32, 2, 59, 0, 0, 32, 0, 40, 0, 0, 33, 3, 32, 1, 32, 3, 54,
+          0, 0, 32, 3, 15, 0, 11 ]
+        []
+wide-access =
+    loads-wide tt half (copied refl (one-get (byte omega) no-gets))
+      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (byte omega) refl omega
+      (puts-wide tt half (copied refl (one-get (byte omega) no-gets))
+        (copied refl (one-get (byte omega) no-gets))
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (loads-wide tt full (copied refl (one-get (byte omega) no-gets))
+          (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+          (byte omega) refl omega
+          (puts-wide tt full (copied refl (one-get (byte omega) no-gets))
+            (copied refl (one-get (byte omega) no-gets))
+            (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+            (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))))
+
+abbrev field : Place
+field = field_of (deref (copy 0) (array (int u32) 4)) 0 3
+
+last-word : (ctx : Running)
+    → ctx.declarations.limits.max_type_depth ≡ 1
+    → Aimed ctx
+    → Locates ctx field (copy 0) (scalar (int u32)) 12
+last-word ctx deep aimed =
+    let own = array_of (scalar (int u32)) 4 in
+    let layout = int_layout wasm_js u32 in
+    let shape = array_shape layout 4 in
+    member {ctx = ctx} {place = deref (copy 0) (array (int u32) 4)} {src = copy 0} {own = own}
+      {field = scalar (int u32)} {off = 0} {index = 3} {layout = aggregate_layout wasm_js own shape}
+      {shape = shape} {entry = record { offset = 12; layout = layout }}
+      {variants = [ [ scalar (int u32), scalar (int u32), scalar (int u32), scalar (int u32) ] ]}
+      (root-place {ctx = ctx} {ty = array (int u32) 4} {own = own} {src = copy 0} refl)
+      (rw (aimed, deep) refl) (rw (aimed, deep) refl) refl refl refl
+
+pub field-access : {sites : Sites}
+    → sites.1.1.declarations.limits.max_type_depth ≡ 1
+    → Emits 1 sites ⊥ ⊥
+        (Unit {0})
+        [ 1, 1 ]
+        2 []
+        (store field (copy 1) ⨾ assign 1 (load field) ⨾ return (copy 1) ⨾ skip)
+        [ 32, 0, 32, 1, 54, 0, 12, 32, 0, 65, 12, 106, 40, 0, 0, 33, 1, 32, 1, 15, 0, 11 ]
+        []
+field-access {sites = sites} deep =
+    store-at {path = field} {off = 12} {dest = copy 0} tt full store-number
+      (last-word sites.1.1 deep) (immediate (copied refl (one-get (byte omega) no-gets)))
+      (copied refl (one-get (byte omega) no-gets))
+      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (load-at {path = field} {off = 12} {source = copy 0} tt full numeric
+        (last-word sites.1.1 deep)
+        (added (copied refl (one-get (byte omega) no-gets))
+          (positive omega omega λ last. absurd omega))
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (byte omega) refl omega (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 abbrev sections : List ℕ
 sections =
@@ -272,19 +341,20 @@ Refines bytes =
         → st.globals ≡ [ 16777216 ]
         → 16777216 ≤ length st.memory
         → Bytewise st
-        → Ends program platform steps [] (run_function context slot-function [ a ]) mem' v
+        → Ends program (platform, 0) steps [] (run_function context slot-function [ a ]) mem' v
         → (st' : Store) × (k budget : ℕ) × (word v ≡ some k)
           × Invocation slot-module name [ x ] budget st [ k ] st'
-          × Stacked st' mem')
+          × Stacked [] st' mem')
 
 pub refines : Refines slot-export
 refines = (slot-decodes, slot-valid,
     λ program platform context st a v x steps mem' aimed holds top room bytewise run.
       let lands =
-        function-lands program platform context aimed {m = slot-module} Stacked (Unit {0})
+        function-lands program (platform, 0) context aimed {m = slot-module} (Stacked []) (Unit {0})
           (λ _. stacked-backs) (Unit {0}) (λ _. stacked-keep) (Unit {0})
           (λ _. stacked-reserve platform) (λ _. stacked-ops) {ls = x ∷ zeros slot-locals} {st = st}
-          slot-function [ a ] v (λ _ _ _. ⊥) (λ limit id index sizes link. absurd link) slot-emits
+          slot-function [ a ] v (λ _ _ _ _. ⊥) (λ limit id index sizes width link. absurd link)
+          slot-emits
           (passed-at (one-passed (word-words a x holds) refl refl none-passed) [ 1, 1, 1, 1, 1 ]
             (zeros slot-locals))
           (top, omega, room, bytewise, λ id b has live. absurd (cc has),

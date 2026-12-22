@@ -1,0 +1,80 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![targets("x86_64-linux")]
+
+use std::fs;
+use std::io::Read;
+use wasm::{Fault, Kind, Module, Value};
+
+fn word(input: &mut &[u8]) -> u32 {
+    let mut bytes = [0u8; 4];
+    input.read_exact(&mut bytes).unwrap();
+    u32::from_le_bytes(bytes)
+}
+
+#[unconfined]
+fn main() {
+    let mut args = std::env::try_args().unwrap();
+    args.next();
+    let bytes = fs::read(args.next().unwrap()).unwrap();
+    let module = match Module::validate(&bytes) {
+        Ok(module) => module,
+        Err(error) => {
+            let kind = match error.kind {
+                Kind::Invalid => "invalid",
+                Kind::Malformed => "malformed",
+                Kind::Unsupported => "unsupported",
+                Kind::Limit => "limit",
+            };
+            println!("{kind} {}", error.offset);
+            return;
+        }
+    };
+    let Some(path) = args.next() else {
+        println!("valid");
+        return;
+    };
+    let mut instance = match module.instantiate() {
+        Ok(instance) => instance,
+        Err(fault) => {
+            println!("{fault:?}");
+            return;
+        }
+    };
+    println!("instance");
+    let trace = fs::read(path).unwrap();
+    let mut input = trace.as_slice();
+    while !input.is_empty() {
+        let size = word(&mut input) as usize;
+        assert!(size <= input.len());
+        let mut name = vec![0; size];
+        input.read_exact(&mut name).unwrap();
+        let name = String::from_utf8(name).unwrap();
+        let mut params = Vec::new();
+        for _ in 0..word(&mut input) {
+            params.push(match word(&mut input) {
+                32 => Value::I32(word(&mut input)),
+                64 => {
+                    let mut bytes = [0u8; 8];
+                    input.read_exact(&mut bytes).unwrap();
+                    Value::I64(u64::from_le_bytes(bytes))
+                }
+                _ => panic!(),
+            });
+        }
+        match instance.invoke(&name, &params) {
+            Ok(None) => println!("void"),
+            Ok(Some(Value::I32(n))) => println!("i32 {n}"),
+            Ok(Some(Value::I64(n))) => println!("i64 {n}"),
+            Ok(Some(Value::F32(_))) => panic!(),
+            Err(Fault::Unreachable { .. }) => println!("unreachable"),
+            Err(Fault::DivideByZero { .. }) => println!("integer divide by zero"),
+            Err(Fault::MemoryBounds { .. }) => println!("out of bounds memory access"),
+            Err(fault) => {
+                println!("{fault:?}");
+                return;
+            }
+        }
+    }
+}

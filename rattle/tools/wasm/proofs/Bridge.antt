@@ -9,7 +9,7 @@ from Rattle.wasm.specs use
     bounded, data-item, explicit-memory, export-item, function-target, global-item, global-target,
     signature, type-entry, global-of, export-of, extern, segment-of, limits,
     i32-constant, i64-constant, kind-i32, kind-i64, memory-target, memory-zero, scalar, unbounded,
-    CodeItem, CodeMatch, Declared, order, LocalGroups, Pairwise, code-item, code-match,
+    CodeItem, CodeMatch, Declared, order, LocalGroups, Pairwise, code-item, code-match, code-of, model-of,
         declared-locals,
     fill,
     more-groups, more-pairs, no-groups, no-pairs, Counted, Matches, Read, Sections, custom-section,
@@ -38,7 +38,7 @@ from Rattle.wasm.crate.proofs.Decoding use get-map, get-or-of
 from Rattle.wasm.crate.proofs.Stack use empty-of-length
 from native.Bool use eqb
 from std.Bool use ◌||◌
-from native.List use drop, length, length-map, take
+from native.List use drop, drop-append_of_le, drop-length, length, length-map, take
 from RattleWasm.Numeric use Scalar
 from RattleWasm.Typing use block-type
 from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
@@ -158,9 +158,9 @@ pub code-entry-of : {types : List Signature} {functions : List ℕ} {globals : L
     → CodeItem types functions globals limits bytes body rest
     → (code : Code) × CodeEntry bytes code rest × CodeMatch types functions globals limits body code
 code-entry-of (code-item {middle = middle} {declared = names} size fits locals at same ops
-    checked sized jumps) =
+    checked sized jumps encoded) =
     (record { locals = map scalar names; code = middle }, code-entry size fits (locals-of locals),
-      code-match at same ops checked sized jumps)
+      code-match at same ops checked sized jumps encoded)
 
 codes-of-items : {types : List Signature} {functions : List ℕ} {globals : List Global-Type}
     {limits : Option Limits} {n : ℕ} {bytes rest : List ℕ} {bodies : List Body}
@@ -180,6 +180,29 @@ pub codes-of : {types : List Signature} {functions : List ℕ} {globals : List G
       × Pairwise types functions globals limits bodies codes
 codes-of (vector count items) =
     let (codes, entries, pairs) = codes-of-items items in (codes, vector count entries, pairs)
+
+matched-codes : {types : List Signature} {functions : List ℕ} {globals : List Global-Type}
+    {limits : Option Limits} {bodies : List Body} {codes : List Code}
+    → Pairwise types functions globals limits bodies codes → codes ≡ map (code-of types) bodies
+matched-codes no-pairs = refl
+matched-codes {types = types}
+    (more-pairs (code-match {body = b} {declared = names} {bytes = bytes} {s = s}
+        typed locals _ _ _ _ encoded) others) =
+    let same : code-of types b ≡ record { locals = map scalar names; code = bytes } =
+      rw (typed, locals, drop-append_of_le (length s.parameters) s.parameters names omega,
+          drop-length s.parameters, encoded) refl in
+    λ i. sym same i ∷ matched-codes others i
+
+pub matched-model : {runtime : Module} {m : Model} → Matches runtime m → m ≡ model-of runtime
+matched-model (t, f, k, g, e, pairs, d) = λ i. record {
+  types = t i;
+  functions = f i;
+  memory = k i;
+  globals = g i;
+  exports = e i;
+  codes = matched-codes pairs i;
+  segments = d i;
+}
 
 pub pairwise-append : {types : List Signature} {functions : List ℕ} {globals : List Global-Type}
     {limits : Option Limits} {a b : List Body} {c d : List Code}
@@ -372,7 +395,7 @@ resolved-pairs : {types : List Signature} {functions : List ℕ} {globals : List
     → Resolved (map signature types) (map (λ item. item.ty) bodies)
         (resolve (map signature types) (map (λ item. item.ty) bodies))
 resolved-pairs no-pairs = resolved-none
-resolved-pairs {types = types} (more-pairs (code-match {body = body} {s = s} at _ _ _ _ _) others) =
+resolved-pairs {types = types} (more-pairs (code-match {body = body} {s = s} at _ _ _ _ _ _) others) =
     let found = get-map signature types body.ty s at in
     rw (get-or-of _ _ _ no-signature found) (resolved-one found (resolved-pairs others))
 
@@ -383,7 +406,7 @@ typed-pairs : {types : List Signature} {functions : List ℕ} {globals : List Gl
         (resolve (map signature types) (map (λ item. item.ty) bodies)) codes
 typed-pairs no-pairs = typed-none
 typed-pairs {types = types}
-    (more-pairs (code-match {body = body} {declared = names} {s = s} at same _ checked _ _)
+    (more-pairs (code-match {body = body} {declared = names} {s = s} at same _ checked _ _ _)
         others) =
     let found = get-map signature types body.ty s at in
     rw (get-or-of _ _ _ no-signature found)

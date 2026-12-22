@@ -8,7 +8,7 @@ use crate::{
 };
 
 ghost { from RattleWasm.Numeric use Scalar };
-ghost { from RattleWasm.Typing use Step };
+ghost { from RattleWasm.Typing use Expression, Step };
 ghost { from native.List use get_elem? };
 
 #[derive(Clone, Copy)]
@@ -592,6 +592,72 @@ impl Checker<'_, '_> {
     }
 }
 
+fn empty_label() -> Label
+    ensures { result ≡ specs.empty-label }
+{
+    Label {
+        result: None,
+        repeat: false,
+        outer: false,
+    }
+}
+
+fn outer_labels(depth: usize) -> Vec<Label>
+    ensures { result ≡ specs.outer-labels depth }
+{
+    if depth == 0 {
+        return Vec::new();
+    }
+    let mut labels = outer_labels(depth - 1);
+    labels.push(empty_label());
+    labels
+}
+
+pub fn check_arm<'a>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    depth: usize,
+    bytes: &'a [u8],
+    alternate: bool,
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ Expression (specs.checker-context module.now locals.now results.now)
+              ([] ∷ specs.labels-of (specs.outer-labels depth) results.now)
+              (specs.stop-byte alternate) bytes.now [] [] tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if depth >= MAX_NESTING {
+        return None;
+    }
+    let mut input = Reader {
+        bytes,
+        end: bytes.len(),
+    };
+    let label = empty_label();
+    let mut checker = Checker {
+        module,
+        locals: locals.to_vec(),
+        results: results.to_vec(),
+        labels: outer_labels(depth),
+        code: Vec::new(),
+        jumps: Vec::new(),
+        offset: 0,
+        height: 0,
+    };
+    checker.labels.push(label);
+    let Ok(ended) = checker.expression(&mut input, label, alternate) else {
+        return None
+    };
+    if ended != alternate {
+        return None;
+    }
+    Some(input.bytes)
+}
+
 fn declare(
     input: &mut Reader<'_>,
     locals: &mut Vec<ValueType>,
@@ -617,12 +683,12 @@ fn declare(
     Ok(())
 }
 
-pub(crate) fn body(
+pub(crate) fn body<'a>(
     module: &Module<'_>,
     index: usize,
-    input: &mut Reader<'_>,
+    input: &mut Reader<'a>,
     max_locals: usize,
-) -> Result<Body, Error>
+) -> Result<Body<'a>, Error>
     ensures {
         elim result [
           | Ok body ↦ (s : types.Signature)
@@ -637,6 +703,7 @@ pub(crate) fn body(
               × (length body.jumps ≡ length body.code)
               × specs.Jumps (specs.checker-context module.now body.locals s.results) middle
                   body.code body.jumps 0
+              × (body.encoded.now ≡ middle)
           | Err _ ↦ ⊤
         ]
     }
@@ -653,6 +720,7 @@ pub(crate) fn body(
     }
     let mut locals = signature.parameters.as_slice().to_vec();
     declare(input, &mut locals, max_locals)?;
+    let encoded = input.bytes;
     let offset = input.offset();
     let mut checker = Checker {
         module,
@@ -674,6 +742,7 @@ pub(crate) fn body(
     Ok(Body {
         ty,
         locals: checker.locals,
+        encoded,
         code: checker.code,
         jumps: checker.jumps,
     })

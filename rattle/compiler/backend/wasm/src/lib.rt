@@ -1,0 +1,3148 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+#![never_panics]
+
+use base::ItemId;
+use mir::BinaryOp::{self, Add, Div, Gt, Lt, Mul, Ne, Sub};
+use mir::Mode::{Strict, Wrapping};
+use mir::Operand::{Constant, Copy};
+use mir::Rvalue::{Binary, Construct, Extract, Operand};
+use mir::Statement::{Abort, Assign, Bulk, Call, Cond, Return, Unreachable, WithStorage};
+use mir::Ty::{Int, NonNull, RawPointer, Unit, Usize};
+use mir::{
+    AbortKind, AllStatements, Body, BodyBuf, BulkOp, Entry, Function, FunctionRef, GenericArg,
+    Generics, IntTy, List, PackedFunction, Term, Ty,
+};
+use wasm::ValueType::{I32, I64};
+use wasm::{Instruction, Module, Op, ValueType};
+
+ghost { from Rattle.mir.specs.Bodies use body_of, statement_of, arms_with };
+ghost { from Rattle.mir.specs.Meaning use place_of };
+ghost { from RattleLanguage.Syntax use load, store, address_of };
+ghost { from Rattle.mir.specs.Items use function_of };
+ghost { from Rattle.mir.specs.Meaning use binary_op_of, generic_arg_of, int_ty_of, operand_of, rvalue_of, term_of, ty_of };
+ghost { from Rattle.mir.specs.Left use all_left };
+ghost { from native.List use get_elem? };
+ghost { from Rattle.wasm.specs use Typed, model-of as model_of, scalar };
+ghost { from RattleDenotation.Program use Program };
+ghost { from RattleLanguage.Syntax use assign, binary, int, mul, strict, u64, usize, ◌⨾◌ };
+ghost { from RattleWasm.Binary use Unsigned };
+ghost { from RattleWasm.Machine use Callee };
+ghost { from RattleWasm.Module use Decodes, Valid, Module as Model };
+ghost { from RattleWasmOutput.Branch use SliceCopy, copy-body as copy_body };
+ghost { from RattleWasmOutput.Branch use BinaryLeaf, operation, operation-code as operation_code, operation-type as operation_type };
+ghost { from RattleWasmOutput.Operators use Checked, Direct, Stride, Width };
+ghost { from RattleLanguage.Syntax use IntTy as Kind };
+ghost { from RattleWasmOutput.Allocate use code as allocation_code };
+ghost { from RattleWasmOutput.CompressBound use Certificate, Form, bound, stored, unary, wrapper };
+ghost { from RattleWasmOutput.CompressBound use Refines, compress-bound as bound_mir, stored-size as size_mir };
+ghost { from RattleWasmOutput.Decompress use body as decoding, prefix as decode_prefix, suffix as decode_suffix };
+ghost { from RattleWasmOutput.First use Length };
+ghost { from RattleWasmOutput.Rules use Fetches, Scatter, ShiftGuard, Target, total as word_count };
+ghost { from RattleWasmOutput.Rules use Gets, Packing, Places, Pushes, PushesAll, slot, span, Builds };
+ghost { from Rattle.wasm_output.specs use goal-of as goal_of };
+ghost { from std.List use List as Widths };
+ghost { from RattleWasmOutput.Wrapper use Port, compress, compress-level as compress_level, decompress, wrapper as buffer_wrapper };
+ghost { from RattleWasmOutput.Wrapper use forwarding };
+ghost { from std.List use map };
+ghost { from Rattle.wasm_output.types use Buffers };
+ghost { from std.Option use some };
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Argument {
+    Type(Ty),
+    Const(u64),
+    Impl(ItemId),
+}
+
+#[derive(Clone, Copy)]
+pub enum Coverage {
+    Body,
+    Allocation,
+    Arithmetic,
+    SliceCopy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldPart {
+    Order,
+    Tokens,
+    Address,
+    Record,
+    Scalar,
+    Flag,
+    Slice,
+    Pointer,
+    Length,
+}
+
+#[derive(Clone, Copy)]
+pub struct Instance<'a> {
+    pub id: ItemId,
+    pub arguments: &'a [Argument],
+    pub source: &'a PackedFunction,
+    pub sizes: &'a [usize],
+    pub width: usize,
+    pub locals: &'a [usize],
+    pub members: &'a [(u32, u32, FieldPart, u32)],
+    pub coverage: Coverage,
+}
+
+#[derive(Clone, Copy)]
+pub struct Buffers<'a> {
+    pub decode: usize,
+    pub level: usize,
+    pub encode: usize,
+    pub decoder: ItemId,
+    pub encoder_level: ItemId,
+    pub encoder: ItemId,
+    pub length: &'a PackedFunction,
+    pub narrow: usize,
+    pub wide: usize,
+    pub table: &'a [Instance<'a>],
+}
+
+fn linked_entry(table: &[Instance<'_>], index: usize, id: ItemId, level: bool) -> Option<()>
+    ensures { result ≡ Some tt → specs.Root table.now index id level }
+{
+    let item = table.get(index)?;
+    let [] = item.arguments else { return None };
+    if item.id != id || item.width != 1 {
+        return None;
+    }
+    match (level, item.sizes) {
+        (true, [2, 2, 1]) => Some(()),
+        (false, [2, 2]) => Some(()),
+        _ => None,
+    }
+}
+
+fn term<'a>(mut terms: List<'a, Term<'a>>, index: usize, expected: Argument) -> Option<()>
+    ensures {
+        result ≡ Some tt → get_elem? (map term_of terms) index ≡ some (specs.argument expected)
+    }
+{
+    let first = terms.next()?;
+    if index != 0 {
+        return term(terms, index.checked_sub(1)?, expected);
+    }
+    match (first, expected) {
+        (Term::Type(a), Argument::Type(b)) if a == b => Some(()),
+        (Term::Const(a), Argument::Const(b)) if a == b => Some(()),
+        (Term::Impl(a, args), Argument::Impl(b)) if a == b && args.len() == 0 => Some(()),
+        _ => None,
+    }
+}
+
+fn argument(caller: Instance<'_>, index: usize, expected: Argument) -> Option<()>
+    ensures {
+        result ≡ Some tt → get_elem? (specs.environment caller) index ≡ some (specs.argument expected)
+    }
+{
+    if let Some(actual) = caller.arguments.get(index) {
+        if *actual == expected {
+            return Some(());
+        }
+        return None;
+    }
+    let function = caller.source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    term(
+        function.generics.terms,
+        index.checked_sub(caller.arguments.len())?,
+        expected,
+    )
+}
+
+fn arguments(
+    caller: Instance<'_>,
+    mut args: List<'_, GenericArg>,
+    expected: &[Argument],
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → specs.resolves (specs.environment caller) (map generic_arg_of args) expected.now
+    }
+{
+    let Some(arg) = args.next() else {
+        let [] = expected else { return None };
+        return Some(());
+    };
+    let GenericArg::Known(index) = arg else {
+        return None
+    };
+    let (first, rest) = expected.split_first()?;
+    closed(*first)?;
+    argument(caller, index as usize, *first)?;
+    arguments(caller, args, rest)
+}
+
+fn closed(arg: Argument) -> Option<()>
+    ensures { result ≡ Some tt → specs.Closed arg }
+{
+    match arg {
+        Argument::Type(Int(_)) | Argument::Impl(_) => Some(()),
+        _ => None,
+    }
+}
+
+fn next_call(code: &[Instruction]) -> Option<(usize, &[Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.targets code.now ≡ pair.0 ∷ specs.targets pair.1.now
+          | None ↦ specs.targets code.now ≡ []
+        ]
+    }
+{
+    let (first, rest) = code.split_first()?;
+    if let Op::Call(index) = first.op {
+        return Some((index, rest));
+    }
+    next_call(rest)
+}
+
+fn edges(
+    table: &[Instance<'_>],
+    caller: Instance<'_>,
+    mut statements: AllStatements<'_>,
+    code: &[Instruction],
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → specs.Edges table.now (specs.environment caller)
+            (specs.calls (all_left statements)) (specs.targets code.now)
+    }
+{
+    let Some(statement) = statements.next() else {
+        if next_call(code).is_some() {
+            return None;
+        }
+        return Some(());
+    };
+    if let Call(_, callee, _) = statement {
+        let FunctionRef::Function(id, args) = callee else {
+            return None
+        };
+        let (index, rest) = next_call(code)?;
+        let target = *table.get(index)?;
+        if target.id != id {
+            return None;
+        }
+        arguments(caller, args, target.arguments)?;
+        return edges(table, caller, statements, rest);
+    }
+    edges(table, caller, statements, code)
+}
+
+fn narrow(size: usize, words: &[ValueType]) -> Option<&[ValueType]>
+    ensures {
+        elim result [
+          | Some tail ↦ (words.now ≡ specs.narrow size tail.now)
+              × (length words.now ≡ size + length tail.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if size == 0 {
+        return Some(words);
+    }
+    let [I32, rest @ ..] = words else { return None };
+    narrow(size.checked_sub(1)?, rest)
+}
+
+fn shape(ty: Ty, size: usize, words: &[ValueType]) -> Option<&[ValueType]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Shape (ty_of ty) size words.now tail.now
+              × (length words.now ≡ size + length tail.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    match (ty, size, words) {
+        (Int(IntTy::U64), 1, [I64, rest @ ..]) => Some(rest),
+        (Ty::Term(_), _, _) => narrow(size, words),
+        (
+            Int(IntTy::U8 | IntTy::U16 | IntTy::I32 | IntTy::U32)
+            | Ty::Isize
+            | Usize
+            | NonNull
+            | RawPointer
+            | Unit
+            | Ty::Bool,
+            1,
+            [I32, rest @ ..],
+        ) => Some(rest),
+        _ => None,
+    }
+}
+
+fn inputs(mut types: List<'_, Ty>, sizes: &[usize], words: &[ValueType]) -> Option<()>
+    ensures {
+        result ≡ Some tt → specs.Inputs (map ty_of types) sizes.now words.now
+            × (length words.now ≡ word_count sizes.now)
+    }
+{
+    let Some(ty) = types.next() else {
+        let ([], []) = (sizes, words) else {
+            return None
+        };
+        return Some(());
+    };
+    let (size, rest) = sizes.split_first()?;
+    let tail = shape(ty, *size, words)?;
+    inputs(types, rest, tail)
+}
+
+fn position(locals: &[usize], index: usize) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+          | Some pair ↦ (slot locals.now index ≡ pair.0) × (span locals.now index ≡ pair.1)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (first, rest) = locals.split_first()?;
+    if index == 0 {
+        return Some((0, *first));
+    }
+    let (start, width) = position(rest, index.checked_sub(1)?)?;
+    Some((start.checked_add(*first)?, width))
+}
+
+fn local_index(code: &[u8], slot: usize) -> Option<&[u8]>
+    ensures { elim result [ | Some rest ↦ Unsigned 5 code.now slot rest.now | None ↦ ⊤ ] }
+{
+    let mut rest = code;
+    let index = wasm::unsigned(&mut rest, 5)?;
+    if index as usize != slot {
+        return None;
+    }
+    Some(rest)
+}
+
+fn gets(code: &[u8], start: usize, width: usize) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ Gets start width code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if width == 0 {
+        return Some(code);
+    }
+    let [32, bytes @ ..] = code else { return None };
+    let tail = local_index(bytes, start)?;
+    Some(gets(tail, start.checked_add(1)?, width.checked_sub(1)?)?)
+}
+
+fn places(code: &[u8], start: usize, width: usize) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ Places start width code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if width == 0 {
+        return Some(code);
+    }
+    let [33, bytes @ ..] = places(code, start.checked_add(1)?, width.checked_sub(1)?)? else {
+        return None
+    };
+    Some(local_index(bytes, start)?)
+}
+
+fn push<'a>(
+    locals: &[usize],
+    source: mir::Operand,
+    width: usize,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ Pushes locals.now (operand_of source) width code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if width == 0 {
+        return None;
+    }
+    if let Copy(i) = source {
+        let (start, size) = position(locals, i as usize)?;
+        if size != width {
+            return None;
+        }
+        return Some(gets(code, start, width)?);
+    }
+    if width != 1 {
+        return None;
+    }
+    if let Constant(Int(IntTy::U64), value) = source {
+        let [66, wide @ ..] = code else { return None };
+        let mut after = wide;
+        if wasm::signed64(&mut after, 10)? != value {
+            return None;
+        }
+        return Some(after);
+    }
+    if let [66, amount @ ..] = code {
+        let Constant(Int(IntTy::I32), shift) = source else {
+            return None
+        };
+        let mut after = amount;
+        if shift >= 64 || wasm::signed64(&mut after, 10)? != shift {
+            return None;
+        }
+        return Some(after);
+    }
+    let [65, bytes @ ..] = code else { return None };
+    let mut rest = bytes;
+    let bits = wasm::signed32(&mut rest, 5)?;
+    match source {
+        Constant(Usize, n) if n == bits as u64 => Some(rest),
+        Constant(Int(IntTy::U32), n) if n == bits as u64 => Some(rest),
+        Constant(Unit, 0) if bits == 0 => Some(rest),
+        Constant(Int(IntTy::I32), n) if n == bits as u64 => Some(rest),
+        Constant(Int(IntTy::U8), n) if n == bits as u64 && n < 256 => Some(rest),
+        Constant(Ty::Bool, n) if n == bits as u64 && n < 2 => Some(rest),
+        _ => None,
+    }
+}
+
+fn push_all<'a>(
+    locals: &[usize],
+    mut operands: List<'_, mir::Operand>,
+    widths: &[usize],
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ PushesAll locals.now (map operand_of operands) widths.now code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Some(source) = operands.next() else {
+        let [] = widths else { return None };
+        return Some(code);
+    };
+    let (width, rest) = widths.split_first()?;
+    let tail = push(locals, source, *width, code)?;
+    Some(push_all(locals, operands, rest, tail)?)
+}
+
+fn push_fields<'a>(
+    locals: &[usize],
+    mut fields: List<'_, mir::Operand>,
+    code: &'a [u8],
+) -> Option<(usize, Vec<usize>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some output ↦ (word_count output.1 ≡ output.0)
+              × PushesAll locals.now (map operand_of fields) output.1 code.now output.2.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Some(field) = fields.next() else {
+        return Some((0, Vec::new(), code));
+    };
+    let width = if let Copy(i) = field {
+        position(locals, i as usize)?.1
+    } else {
+        1
+    };
+    let mid = push(locals, field, width, code)?;
+    let (more, rest, tail) = push_fields(locals, fields, mid)?;
+    let mut sizes = Vec::new();
+    sizes.push(width);
+    sizes.extend_from_slice(&rest);
+    Some((width.checked_add(more)?, sizes, tail))
+}
+
+fn aggregate<'a>(
+    locals: &[usize],
+    fields: List<'_, mir::Operand>,
+    size: usize,
+    code: &'a [u8],
+) -> Option<(Vec<usize>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some out ↦ Packing out.0 size
+              × PushesAll locals.now (map operand_of fields) out.0 code.now out.1.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if size == 1 {
+        return Some((vec![1], push_all(locals, fields, &[1], code)?));
+    }
+    if size == 2 {
+        return Some((vec![1, 1], push_all(locals, fields, &[1, 1], code)?));
+    }
+    let (width, sizes, tail) = push_fields(locals, fields, code)?;
+    if size < 3 || width != size {
+        return None;
+    }
+    Some((sizes, tail))
+}
+
+fn unpack<'a, 'b>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    src: u32,
+    sizes: &[usize],
+    body: Body<'b>,
+    code: &'a [u8],
+) -> Option<(Body<'b>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some out ↦ specs.Unpacked item count src sizes.now (body_of body) (body_of out.0) code.now out.1.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut rest = body.clone();
+    let statement = rest.next();
+    if let Some(mir::Statement::Store(place, value)) = &statement {
+        if place.projections.len() == 0 && matches!(place.ty, Ty::Term(_)) {
+            let tail = record_store(table, item, count, place, *value, code)?;
+            return Some(unpack(table, item, count, src, sizes, rest, tail)?);
+        }
+    }
+    let Some(Assign(dst, Extract(Copy(from), 0, index))) = statement else {
+        return Some((body, code))
+    };
+    if from != src || dst == src {
+        return Some((body, code));
+    }
+    let (base, _) = position(item.locals, src as usize)?;
+    let (offset, width) = position(sizes, index as usize)?;
+    let (target, size) = position(item.locals, dst as usize)?;
+    if width == 0 || size != width || target.checked_add(size)? > count {
+        return None;
+    }
+    let mid = gets(code, base.checked_add(offset)?, width)?;
+    let after = places(mid, target, size)?;
+    Some(unpack(table, item, count, src, sizes, rest, after)?)
+}
+
+fn receive<'a, 'b>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    target: u32,
+    width: usize,
+    body: Body<'b>,
+    code: &'a [u8],
+) -> Option<(Body<'b>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some out ↦ specs.Received item count target width (body_of body) (body_of out.0) code.now out.1.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if width == 4 {
+        return Some(unpack(table, item, count, target, &[2, 2], body, code)?);
+    }
+    Some((body, code))
+}
+
+fn stride(kind: IntTy, code: &[u8]) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some rest ↦ (size : ℕ) × Stride (int_ty_of kind) size code.now rest.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    match (kind, code) {
+        (IntTy::U8, [106, tail @ ..]) => Some(tail),
+        (IntTy::U16, [65, 1, 116, 106, tail @ ..]) => Some(tail),
+        (IntTy::U32, [65, 2, 116, 106, tail @ ..]) => Some(tail),
+        _ => None,
+    }
+}
+
+fn word<'a>(item: Instance<'_>, value: mir::Rvalue<'_>, code: &'a [u8]) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Word item (rvalue_of value) code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    match value {
+        mir::Rvalue::Intrinsic(mir::Intrinsic::Addr, mut args) => {
+            let Copy(local) = args.next()? else {
+                return None
+            };
+            if args.len() != 0 {
+                return None;
+            }
+            Some(push(item.locals, Copy(local), 1, code)?)
+        }
+        mir::Rvalue::Intrinsic(mir::Intrinsic::WithAddr, mut args) => {
+            let Copy(_) = args.next()? else { return None };
+            let Copy(local) = args.next()? else {
+                return None
+            };
+            if args.len() != 0 {
+                return None;
+            }
+            Some(push(item.locals, Copy(local), 1, code)?)
+        }
+        mir::Rvalue::SizeOf(Ty::Term(index)) => {
+            let [65, size, tail @ ..] = code else {
+                return None
+            };
+            match *size {
+                1 => argument(item, index as usize, Argument::Type(Int(IntTy::U8)))?,
+                2 => argument(item, index as usize, Argument::Type(Int(IntTy::U16)))?,
+                4 => argument(item, index as usize, Argument::Type(Int(IntTy::U32)))?,
+                _ => return None,
+            }
+            Some(tail)
+        }
+        mir::Rvalue::Cast(_, Usize, source) => Some(push(item.locals, source, 1, code)?),
+        mir::Rvalue::Cast(_, Int(IntTy::U32), source) => {
+            let mid = push(item.locals, source, 1, code)?;
+            if let [66, 32, 136, 80, 69, 4, 64, 0, 11, again @ ..] = mid {
+                let [167, tail @ ..] = push(item.locals, source, 1, again)? else {
+                    return None
+                };
+                return Some(tail);
+            }
+            Some(mid)
+        }
+        mir::Rvalue::AddressOf(mut place) => {
+            let Copy(local) = place.pointer else {
+                return None
+            };
+            let rest = push(item.locals, Copy(local), 1, code)?;
+            if place.projections.len() == 0 {
+                return Some(rest);
+            }
+            let Int(kind) = place.ty else { return None };
+            let mir::Projection::Further(offset) = place.projections.next()? else {
+                return None
+            };
+            if place.projections.len() != 0 {
+                return None;
+            }
+            Some(stride(kind, push(item.locals, offset, 1, rest)?)?)
+        }
+        mir::Rvalue::Cast(_, Int(IntTy::U64), source) => {
+            let [173, tail @ ..] = push(item.locals, source, 1, code)? else {
+                return None
+            };
+            Some(tail)
+        }
+        mir::Rvalue::Cast(_, Int(IntTy::U16), source) => {
+            let [65, 255, 255, 3, 75, 4, 64, 0, 11, mid @ ..] = push(item.locals, source, 1, code)?
+            else {
+                return None
+            };
+            Some(push(item.locals, source, 1, mid)?)
+        }
+        mir::Rvalue::Unary(mir::UnaryOp::LeadingZeros, Usize, source) => {
+            let [103, tail @ ..] = push(item.locals, source, 1, code)? else {
+                return None
+            };
+            Some(tail)
+        }
+        mir::Rvalue::Unary(mir::UnaryOp::Not, Ty::Bool, source) => {
+            let [69, tail @ ..] = push(item.locals, source, 1, code)? else {
+                return None
+            };
+            Some(tail)
+        }
+        mir::Rvalue::Unary(mir::UnaryOp::Not, Usize, source) => {
+            let [65, 127, 115, tail @ ..] = push(item.locals, source, 1, code)? else {
+                return None
+            };
+            Some(tail)
+        }
+        mir::Rvalue::Cast(_, Int(IntTy::U8), source) => {
+            let [65, 255, 1, 75, 4, 64, 0, 11, mid @ ..] = push(item.locals, source, 1, code)?
+            else {
+                return None
+            };
+            Some(push(item.locals, source, 1, mid)?)
+        }
+        mir::Rvalue::Cast(Usize, Int(IntTy::I32), source) => {
+            let [65, 255, 255, 255, 255, 7, 75, 4, 64, 0, 11, mid @ ..] = push(
+                item.locals,
+                source,
+                1,
+                code,
+            )?
+            else {
+                return None
+            };
+            Some(push(item.locals, source, 1, mid)?)
+        }
+        _ => None,
+    }
+}
+
+fn widened(op: BinaryOp, ty: Ty) -> Option<u8>
+    ensures {
+        elim result [
+          | Some opcode ↦ (f : ℕ → ℕ → ℕ) × Checked (binary_op_of op) (ty_of ty) opcode 173 (λ n. n) f
+          | None ↦ ⊤
+        ]
+    }
+{
+    match (op, ty) {
+        (Add(Strict), Usize | Int(IntTy::U32)) => Some(124),
+        (Sub(Strict), Usize | Int(IntTy::U32)) => Some(125),
+        (Mul(Strict), Usize | Int(IntTy::U32)) => Some(126),
+        _ => None,
+    }
+}
+
+fn total(locals: &[usize]) -> Option<usize>
+    ensures { elim result [ | Some count ↦ word_count locals.now ≡ count | None ↦ ⊤ ] }
+{
+    let Some((first, rest)) = locals.split_first() else {
+        return Some(0)
+    };
+    Some(first.checked_add(total(rest)?)?)
+}
+
+fn direct(op: BinaryOp, ty: Ty, tail: &[u8]) -> Option<u8>
+    ensures {
+        elim result [
+          | Some opcode ↦ Direct (binary_op_of op) (ty_of ty) opcode
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let Int(IntTy::U32) = ty {
+        if let Gt = op {
+            return Some(75);
+        }
+        if let Lt = op {
+            return Some(73);
+        }
+        if let BinaryOp::Ge = op {
+            return Some(79);
+        }
+        if let BinaryOp::Le = op {
+            return Some(77);
+        }
+        if let Add(Strict) = op {
+            if !matches!(tail, [173, ..]) {
+                return Some(106);
+            }
+        }
+    }
+    match (op, ty) {
+        (BinaryOp::Eq, Usize) => Some(70),
+        (Div(Strict), Usize) => Some(110),
+        (Div(Strict), Int(IntTy::U32)) => Some(110),
+        (Lt, Usize) => Some(73),
+        (Gt, Usize) => Some(75),
+        (BinaryOp::Le, Usize) => Some(77),
+        (Sub(Strict), Usize) if !matches!(tail, [173, ..]) => Some(107),
+        (Add(Strict), Usize) if !matches!(tail, [173, ..]) => Some(106),
+        (BinaryOp::BitAnd, Int(IntTy::U32)) => Some(113),
+        (BinaryOp::Shl(Strict), Usize) => Some(116),
+        (BinaryOp::Shr(Strict), Usize) => Some(118),
+        (BinaryOp::Shl(Strict), Int(IntTy::U32)) => Some(116),
+        (BinaryOp::Shr(Strict), Int(IntTy::U32)) => Some(118),
+        (BinaryOp::BitOr, Int(IntTy::U32)) => Some(114),
+        (BinaryOp::Rem(Strict), Usize) => Some(112),
+        (BinaryOp::Ge, Usize) => Some(79),
+        (BinaryOp::Eq, Int(IntTy::U8)) => Some(70),
+        (BinaryOp::Eq, Int(IntTy::U16)) => Some(70),
+        (BinaryOp::Eq, Int(IntTy::U32)) => Some(70),
+        (BinaryOp::BitAnd, Usize) => Some(113),
+        (BinaryOp::BitOr, Usize) => Some(114),
+        (BinaryOp::BitXor, Int(IntTy::U32)) => Some(115),
+        (Mul(Strict), Usize) if !matches!(tail, [173, ..]) => Some(108),
+        (BinaryOp::BitAnd, Ty::Bool) => Some(113),
+        (Gt, Int(IntTy::U64)) => Some(86),
+        (Div(Strict), Int(IntTy::U64)) => Some(128),
+        (BinaryOp::Rem(Strict), Int(IntTy::U64)) => Some(130),
+        (BinaryOp::Shl(Strict), Int(IntTy::U64)) => Some(134),
+        (Ne, Usize) => Some(71),
+        (Ne, Int(IntTy::I32)) => Some(71),
+        (Ne, Int(IntTy::U8)) => Some(71),
+        _ => None,
+    }
+}
+
+fn shift_guard<'a>(
+    locals: &[usize],
+    op: BinaryOp,
+    ty: Ty,
+    amount: mir::Operand,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ ShiftGuard locals.now (operand_of amount) (binary_op_of op) (ty_of ty) code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    match (op, ty) {
+        (BinaryOp::Shl(Strict) | BinaryOp::Shr(Strict), Usize | Int(IntTy::U32)) => {
+            let [65, 32, 79, 4, 64, 0, 11, tail @ ..] = push(locals, amount, 1, code)? else {
+                return None
+            };
+            Some(tail)
+        }
+        _ => Some(code),
+    }
+}
+
+fn allocation<'a>(code: &'a [u8]) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ code.now ≡ allocation_code [ 32, 6 ] [ 26 ] tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (head, tail) = code.split_at_checked(90)?;
+    same(
+        head,
+        &[
+            2, 127, 65, 0, 32, 6, 69, 13, 0, 32, 6, 65, 128, 128, 128, 128, 2, 75, 13, 0, 32, 6,
+            65, 255, 255, 3, 106, 65, 16, 118, 35, 1, 106, 34, 26, 65, 128, 192, 0, 75, 13, 0, 32,
+            26, 63, 0, 75, 4, 64, 32, 26, 63, 0, 107, 64, 0, 65, 127, 70, 4, 64, 65, 0, 12, 2, 11,
+            11, 26, 35, 1, 65, 16, 116, 35, 1, 65, 16, 116, 65, 0, 32, 6, 252, 11, 0, 32, 26, 36,
+            1, 11,
+        ],
+    )?;
+    Some(tail)
+}
+
+fn user_abort() -> BodyBuf
+    ensures { body_of result ≡ specs.Failure }
+{
+    let mut failure = BodyBuf::new();
+    failure.push(&Abort(AbortKind::UserAbort));
+    failure.push(&Unreachable);
+    failure
+}
+
+fn product_line<'a>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    to: u32,
+    left: mir::Operand,
+    right: mir::Operand,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Line table.now item (length locals.now)
+              (assign to (binary (mul strict) (int u64) (operand_of left) (operand_of right)))
+              code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (out, width) = position(item.locals, to as usize)?;
+    if width != 1 || out >= locals.len() {
+        return None;
+    }
+    let mid = push(item.locals, left, 1, code)?;
+    let [126, 33, save @ ..] = push(item.locals, right, 1, mid)? else {
+        return None
+    };
+    let mut again = save;
+    let scratch = wasm::unsigned(&mut again, 5)? as usize;
+    if scratch >= locals.len() || scratch < total(item.locals)? {
+        return None;
+    }
+    let [80, 69, 4, 64, arm @ ..] = push(item.locals, right, 1, again)? else {
+        return None
+    };
+    let end = wasm::check_arm(module, locals, results, 0, arm, false)?;
+    let [32, inside @ ..] = arm else { return None };
+    let divisor = local_index(inside, scratch)?;
+    let [128, dividend @ ..] = push(item.locals, right, 1, divisor)? else {
+        return None
+    };
+    let [82, 4, 64, 0, 11, 11, after @ ..] = push(item.locals, left, 1, dividend)? else {
+        return None
+    };
+    same(end, after)?;
+    let [32, get @ ..] = after else { return None };
+    let [33, target @ ..] = local_index(get, scratch)? else {
+        return None
+    };
+    Some(local_index(target, out)?)
+}
+
+fn arithmetic_line<'a>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    to: u32,
+    op: BinaryOp,
+    ty: Ty,
+    left: mir::Operand,
+    right: mir::Operand,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Line table.now item (length locals.now)
+              (assign to (binary (binary_op_of op) (ty_of ty) (operand_of left) (operand_of right)))
+              code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let count = locals.len();
+    if let (Mul(Strict), Int(IntTy::U64)) = (op, ty) {
+        return Some(product_line(module, locals, results, table, item, to, left, right, code)?);
+    }
+    if let (Add(Strict), Int(IntTy::U64)) = (op, ty) {
+        let (out, width) = position(item.locals, to as usize)?;
+        if width != 1 || out >= count {
+            return None;
+        }
+        let mid = push(item.locals, left, 1, code)?;
+        let [124, 34, bytes @ ..] = push(item.locals, right, 1, mid)? else {
+            return None
+        };
+        let mut again = bytes;
+        let tmp = wasm::unsigned(&mut again, 5)? as usize;
+        if tmp >= count || tmp < total(item.locals)? {
+            return None;
+        }
+        let [84, 4, 64, 0, 11, 32, get @ ..] = push(item.locals, left, 1, again)? else {
+            return None
+        };
+        let [33, set_out @ ..] = local_index(get, tmp)? else {
+            return None
+        };
+        return Some(local_index(set_out, out)?);
+    }
+    let (dst, size) = position(item.locals, to as usize)?;
+    if size != 1 || dst >= count {
+        return None;
+    }
+    let left_code = shift_guard(item.locals, op, ty, right, code)?;
+    let right_code = push(item.locals, left, 1, left_code)?;
+    if let Some(byte) = direct(op, ty, right_code) {
+        let [instruction, 33, set @ ..] = push(item.locals, right, 1, right_code)? else {
+            return None
+        };
+        if *instruction != byte {
+            return None;
+        }
+        let tail = local_index(set, dst)?;
+        return Some(tail);
+    }
+    let opcode = widened(op, ty)?;
+    let [173, mid @ ..] = right_code else {
+        return None
+    };
+    let [173, instruction, 34, saved @ ..] = push(item.locals, right, 1, mid)? else {
+        return None
+    };
+    let mut rest = saved;
+    let scratch = wasm::unsigned(&mut rest, 5)? as usize;
+    if opcode != *instruction || scratch >= count || scratch < total(item.locals)? {
+        return None;
+    }
+    let [167, 173, 32, second @ ..] = rest else {
+        return None
+    };
+    let [82, 4, 64, 0, 11, 32, third @ ..] = local_index(second, scratch)? else {
+        return None
+    };
+    let [167, 33, target @ ..] = local_index(third, scratch)? else {
+        return None
+    };
+    Some(local_index(target, dst)?)
+}
+
+fn array_index<'a>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    to: u32,
+    place: mir::Place<'_>,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Line table.now item (length locals.now) (assign to (address_of (place_of place))) code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Ty::Term(root) = place.ty else {
+        return None
+    };
+    let Copy(base) = place.pointer else {
+        return None
+    };
+    let mut path = place.projections;
+    let mir::Projection::Element(Copy(index)) = path.next()? else {
+        return None
+    };
+    if path.len() != 0 {
+        return None;
+    }
+    member(item.members, root, 0, FieldPart::Order, 19)?;
+    let (dst, size) = position(item.locals, to as usize)?;
+    if size != 1 || dst >= locals.len() {
+        return None;
+    }
+    let mid = push(item.locals, Copy(base), 1, code)?;
+    let [65, 19, 79, 4, 64, test @ ..] = push(item.locals, Copy(index), 1, mid)? else {
+        return None
+    };
+    let [0, 11, after @ ..] = test else {
+        return None
+    };
+    let end = wasm::check_arm(module, locals, results, 0, test, false)?;
+    same(end, after)?;
+    let [106, 33, bytes @ ..] = push(item.locals, Copy(index), 1, after)? else {
+        return None
+    };
+    Some(local_index(bytes, dst)?)
+}
+
+fn line<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    first: mir::Statement<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Line table.now item (length locals.now) (statement_of first) code.now pair.0.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let count = locals.len();
+    match first {
+        Assign(to, Operand(source)) => {
+            let (dst, size) = position(item.locals, to as usize)?;
+            if dst.checked_add(size)? > count {
+                return None;
+            }
+            let tail = push(item.locals, source, size, code)?;
+            Some((places(tail, dst, size)?, calls))
+        }
+        Assign(to, Binary(op, ty, left, right)) => {
+            Some((
+                arithmetic_line(
+                    module, locals, results, table, item, to, op, ty, left, right, code,
+                )?,
+                calls,
+            ))
+        }
+        Assign(to, Extract(Copy(from), _, field)) => {
+            let (base, width) = position(item.locals, from as usize)?;
+            let (dst, size) = position(item.locals, to as usize)?;
+            if field as usize >= width || width >= 3 || size != 1 || dst >= count {
+                return None;
+            }
+            let [32, get @ ..] = code else { return None };
+            let [33, set @ ..] = local_index(get, base.checked_add(field as usize)?)? else {
+                return None
+            };
+            Some((local_index(set, dst)?, calls))
+        }
+        Assign(to, mir::Rvalue::Intrinsic(mir::Intrinsic::MapPages, mut args)) => {
+            let Copy(from) = args.next()? else {
+                return None
+            };
+            let (src, width) = position(item.locals, from as usize)?;
+            let (dst, size) = position(item.locals, to as usize)?;
+            if args.len() != 0
+                || src != 6
+                || width != 1
+                || size != 1
+                || dst >= count
+                || count <= 26
+                || total(item.locals)? > 26
+            {
+                return None;
+            }
+            let [33, set, remaining @ ..] = allocation(code)? else {
+                return None
+            };
+            if *set >= 128 || *set as usize != dst {
+                return None;
+            }
+            Some((remaining, calls))
+        }
+        Assign(to, mir::Rvalue::AddressOf(place))
+            if matches!(place.ty, Ty::Term(_)) && place.projections.len() == 1 => {
+            Some((
+                array_index(module, locals, results, table, item, to, place, code)?,
+                calls,
+            ))
+        }
+        Assign(to, value) => {
+            let (dst, size) = position(item.locals, to as usize)?;
+            if size != 1 || dst >= count {
+                return None;
+            }
+            let [33, bytes @ ..] = word(item, value, code)? else {
+                return None
+            };
+            Some((local_index(bytes, dst)?, calls))
+        }
+        _ => None,
+    }
+}
+
+fn nested<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    label: bool,
+    body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now) (body_of body) code.now pair.0.now (label ∷ scopes.now) debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut inner = Vec::new();
+    inner.push(label);
+    inner.extend_from_slice(scopes);
+    Some(segment(
+        module, locals, results, table, item, &inner, debt, body, code, calls,
+    )?)
+}
+
+fn destination(scopes: &[bool], depth: u32, index: u8) -> Option<()>
+    ensures { result ≡ Some tt → Target scopes.now depth index }
+{
+    let [label, rest @ ..] = scopes else {
+        return None
+    };
+    if *label {
+        if depth == 0 {
+            if index == 0 {
+                return Some(());
+            }
+            return None;
+        }
+        destination(rest, depth - 1, index.checked_sub(1)?)?;
+        return Some(());
+    }
+    destination(rest, depth, index.checked_sub(1)?)?;
+    Some(())
+}
+
+fn arm_result(locals: &[usize], target: Option<u32>, mut body: Body<'_>, code: &[u8]) -> Option<()>
+    ensures {
+      elim result [
+        | Some _ ↦ Builds locals.now (goal_of target) (body_of body)
+        | None ↦ ⊤
+      ]
+    }
+{
+    let Some(dst) = target else { return Some(()) };
+    let Assign(to, Construct(_, 0, fields)) = body.next()? else {
+        return None
+    };
+    if to != dst || !body.is_empty() {
+        return None;
+    }
+    push_all(locals, fields, &[1, 1, 1, 1, 1], code)?;
+    Some(())
+}
+
+fn branches<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    selector: usize,
+    target: Option<u32>,
+    mut arms: List<'a, mir::Arm<'a>>,
+    otherwise: Body<'_>,
+    code: &[u8],
+    after: &[u8],
+    calls: &'b [Instruction],
+) -> Option<&'b [Instruction]>
+    ensures {
+      elim result [
+      | Some _ ↦ specs.Branches table.now item (length locals.now) scopes.now debt selector
+          target (arms_with body_of arms otherwise) code.now after.now
+      | None ↦ ⊤
+      ]
+    }
+{
+    let Some(mut arm) = arms.next() else {
+        arm_result(item.locals, target, otherwise.clone(), code)?;
+        let ([11, tail @ ..], next) = nested(
+            module, locals, results, table, item, scopes, debt, false, otherwise, code, calls,
+        )?
+        else {
+            return None
+        };
+        same(tail, after)?;
+        return Some(next);
+    };
+    let key = arm.keys.next()?;
+    if arm.keys.len() != 0 {
+        return None;
+    }
+    let [32, index @ ..] = code else { return None };
+    let [65, bytes @ ..] = local_index(index, selector)? else {
+        return None
+    };
+    let mut end = bytes;
+    if wasm::signed32(&mut end, 5)? as u128 != key {
+        return None;
+    }
+    let [70, 4, 64, first @ ..] = end else {
+        return None
+    };
+    arm_result(item.locals, target, arm.body.clone(), first)?;
+    let next = wasm::check_arm(
+        module,
+        locals,
+        results,
+        scopes.len().checked_add(1)?,
+        first,
+        false,
+    )?;
+    let mut inner = Vec::new();
+    inner.push(false);
+    inner.extend_from_slice(scopes);
+    let ([12, 1, 11, tail @ ..], more) = nested(
+        module, locals, results, table, item, &inner, debt, false, arm.body, first, calls,
+    )?
+    else {
+        return None
+    };
+    same(tail, next)?;
+    Some(branches(
+        module, locals, results, table, item, scopes, debt, selector, target, arms, otherwise,
+        next, after, more,
+    )?)
+}
+
+fn segment<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    mut body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now) (body_of body) code.now pair.0.now scopes.now debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    if body.is_empty() {
+        return Some((code, calls));
+    }
+    if let [0, 0, tail @ ..] = code {
+        if body.is_same(&user_abort().as_body()) {
+            return Some((tail, calls));
+        }
+        return None;
+    }
+    let first = body.next()?;
+    if let Return(value) = first {
+        if item.width == 4 {
+            return None;
+        }
+        let after = push(item.locals, value, item.width, code)?;
+        if debt != 0 {
+            let [35, 0, 65, bytes @ ..] = after else {
+                return None
+            };
+            let mut end = bytes;
+            if wasm::signed32(&mut end, 5)? as usize != debt {
+                return None;
+            }
+            let [106, 36, 0, 15, tail @ ..] = end else {
+                return None
+            };
+            return Some((tail, calls));
+        }
+        let [15, junk @ ..] = after else { return None };
+        if !body.is_empty() {
+            return None;
+        }
+        return Some((junk, calls));
+    }
+    if let Cond(test, yes, no) = first {
+        let [4, 64, start @ ..] = push(item.locals, test, 1, code)? else {
+            return None
+        };
+        let second = wasm::check_arm(module, locals, results, scopes.len(), start, true)?;
+        let after = wasm::check_arm(module, locals, results, scopes.len(), second, false)?;
+        let ([5, middle @ ..], next) = nested(
+            module, locals, results, table, item, scopes, debt, false, yes, start, calls,
+        )?
+        else {
+            return None
+        };
+        same(second, middle)?;
+        let ([11, end @ ..], later) = nested(
+            module, locals, results, table, item, scopes, debt, false, no, second, next,
+        )?
+        else {
+            return None
+        };
+        same(after, end)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, body, after, later,
+        )?);
+    }
+    if let mir::Statement::Exit(depth) = first {
+        let [12, index, remaining @ ..] = code else {
+            return None
+        };
+        if *index >= 128 || !body.is_empty() {
+            return None;
+        }
+        destination(scopes, depth, *index)?;
+        return Some((remaining, calls));
+    }
+    Some(selection(
+        module, locals, results, table, item, scopes, debt, first, body, code, calls,
+    )?)
+}
+
+fn access(ty: Ty) -> Option<(u8, u8)>
+    ensures {
+        elim result [
+          | Some ops ↦ (kind : Kind) × (e : ℕ) × Width (ty_of ty) kind e ops.0 ops.1
+          | None ↦ ⊤
+        ]
+    }
+{
+    match ty {
+        Int(IntTy::U8) => Some((45, 58)),
+        Int(IntTy::U16) => Some((47, 59)),
+        Int(IntTy::U32) | Usize => Some((40, 54)),
+        _ => None,
+    }
+}
+
+fn member(
+    members: &[(u32, u32, FieldPart, u32)],
+    root: u32,
+    index: u32,
+    part: FieldPart,
+    offset: u32,
+) -> Option<()>
+    ensures {
+        elim result [
+          | Some _ ↦ specs.Includes members.now root index part offset
+          | None ↦ ⊤
+        ]
+    }
+{
+    let [head, rest @ ..] = members else {
+        return None
+    };
+    if head.0 == root && head.1 == index && head.2 == part && head.3 == offset {
+        return Some(());
+    }
+    Some(member(rest, root, index, part, offset)?)
+}
+
+fn field_part(mut path: mir::List<'_, mir::Projection>, store: bool) -> Option<FieldPart>
+    ensures {
+        elim result [
+          | Some part ↦ (path ≡ specs.path_of part) × (store ≡ true → specs.writable part) × specs.normal_field part
+          | None ↦ ⊤
+        ]
+    }
+{
+    match path.next() {
+        None => Some(FieldPart::Scalar),
+        Some(mir::Projection::Field(0, 0)) if !store && path.len() == 0 => Some(FieldPart::Pointer),
+        Some(mir::Projection::Field(0, 1)) if path.len() == 0 => Some(FieldPart::Length),
+        _ => None,
+    }
+}
+
+fn address<'a>(
+    item: Instance<'_>,
+    place: mir::Place<'_>,
+    store: bool,
+    code: &'a [u8],
+) -> Option<(u8, u8, &'a [u8])>
+    ensures {
+        elim result [
+          | Some out ↦ specs.Access item place store code.now out.2.now out.0 out.1
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut path = place.projections;
+    let tail = push(item.locals, place.pointer, 1, code)?;
+    if let Some(projection) = path.next() {
+        let Ty::Term(root) = place.ty else {
+            return None
+        };
+        let mir::Projection::Field(0, index) = projection else {
+            return None
+        };
+        let [65, offset, 106, rest @ ..] = tail else {
+            return None
+        };
+        if *offset >= 64 {
+            return None;
+        }
+        if path.len() == 0 {
+            if let Some(()) = member(item.members, root, index, FieldPart::Flag, *offset as u32) {
+                return Some((45, 58, rest));
+            }
+            if !store {
+                if let Some(()) = member(
+                    item.members,
+                    root,
+                    index,
+                    FieldPart::Address,
+                    *offset as u32,
+                ) {
+                    return Some((40, 54, rest));
+                }
+            }
+        }
+        let part = field_part(path, store)?;
+        member(item.members, root, index, part, *offset as u32)?;
+        return Some((40, 54, rest));
+    }
+    let (get, put) = access(place.ty)?;
+    Some((get, put, tail))
+}
+
+fn gather<'a>(
+    sizes: &[usize],
+    source: mir::Operand,
+    offset: u8,
+    count: usize,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some end ↦ Fetches sizes.now (operand_of source) 0 (specs.offsets offset count) code.now end.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if count == 0 {
+        return Some(code);
+    }
+    let [40, 0, at, rest @ ..] = push(sizes, source, 1, code)? else {
+        return None
+    };
+    if *at != offset || offset >= 128 {
+        return None;
+    }
+    Some(gather(sizes, source, offset.checked_add(4)?, count - 1, rest)?)
+}
+
+fn slice_load<'a>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    to: u32,
+    place: mir::Place<'_>,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some out ↦ specs.Line table.now item count (assign to (load (place_of place))) code.now out.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Ty::Term(root) = place.ty else {
+        return None
+    };
+    let mut path = place.projections;
+    if path.len() == 0 {
+        let (dst, width) = position(item.locals, to as usize)?;
+        if width != 6 || dst.checked_add(6)? > count {
+            return None;
+        }
+        member(item.members, root, 0, FieldPart::Tokens, 0)?;
+        let rest = gather(item.locals, place.pointer, 0, 6, code)?;
+        return Some(places(rest, dst, 6)?);
+    }
+    let Some(mir::Projection::Field(0, index)) = path.next() else {
+        return None
+    };
+    if path.len() != 0 {
+        return None;
+    }
+    let (dst, width) = position(item.locals, to as usize)?;
+    if width != 2 || dst.checked_add(2)? > count {
+        return None;
+    }
+    let [40, 0, low, mid @ ..] = push(item.locals, place.pointer, 1, code)? else {
+        return None
+    };
+    let [40, 0, high, after @ ..] = push(item.locals, place.pointer, 1, mid)? else {
+        return None
+    };
+    if *high >= 128 || low.checked_add(4)? != *high {
+        return None;
+    }
+    member(item.members, root, index, FieldPart::Slice, *low as u32)?;
+    Some(places(after, dst, 2)?)
+}
+
+fn scatter<'a>(
+    sizes: &[usize],
+    dest: mir::Operand,
+    slot: usize,
+    offset: u8,
+    count: usize,
+    last: u32,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ Scatter sizes.now (operand_of dest) slot offset (specs.reversed last) (specs.record_widths last count) code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if count == 0 {
+        if last == 0 {
+            return None;
+        }
+        return Some(code);
+    }
+    let [32, index @ ..] = push(sizes, dest, 1, code)? else {
+        return None
+    };
+    let [op, 0, at, rest @ ..] = local_index(index, slot)? else {
+        return None
+    };
+    if last == 0 && count <= 2 {
+        if count != 2 || *op != 58 || *at != offset.checked_add(4)? || *at >= 128 {
+            return None;
+        }
+        let [32, next @ ..] = push(sizes, dest, 1, rest)? else {
+            return None
+        };
+        let [54, 0, low, tail @ ..] = local_index(next, slot.checked_add(1)?)? else {
+            return None
+        };
+        if *low != offset {
+            return None;
+        }
+        return Some(tail);
+    }
+    if *at != offset || offset >= 128 {
+        return None;
+    }
+    if count == 1 {
+        if last == 1 && *op == 58 {
+            return Some(rest);
+        }
+        if last == 4 && *op == 54 {
+            return Some(rest);
+        }
+        return None;
+    }
+    if *op != 54 {
+        return None;
+    }
+    Some(scatter(
+        sizes,
+        dest,
+        slot.checked_add(1)?,
+        offset.checked_add(4)?,
+        count - 1,
+        last,
+        rest,
+    )?)
+}
+
+fn record_size(members: &[(u32, u32, FieldPart, u32)], root: u32) -> Option<(u32, u32)>
+    ensures {
+        elim result [
+          | Some shape ↦ specs.IncludesRecord members.now root shape.1 shape.0
+          | None ↦ ⊤
+        ]
+    }
+{
+    let [head, rest @ ..] = members else {
+        return None
+    };
+    if head.0 == root && head.2 == FieldPart::Record {
+        return Some((head.3, head.1));
+    }
+    Some(record_size(rest, root)?)
+}
+
+fn record_store<'a>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    place: &mir::Place<'_>,
+    value: mir::Operand,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some tail ↦ specs.Line table.now item count (store (place_of place.now) (operand_of value)) code.now tail.now
+              × specs.Between item count (store (place_of place.now) (operand_of value)) code.now tail.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Ty::Term(root) = place.ty else {
+        return None
+    };
+    let Copy(src) = value else { return None };
+    if place.projections.len() != 0 {
+        return None;
+    }
+    let (size, last) = record_size(item.members, root)?;
+    let (slot, width) = position(item.locals, src as usize)?;
+    if width != (size / 4) as usize || width == 0 {
+        return None;
+    }
+    Some(scatter(item.locals, place.pointer, slot, 0, width, last, code)?)
+}
+
+fn after_selection<'a, 'b>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    target: Option<u32>,
+    body: Body<'b>,
+    code: &'a [u8],
+) -> Option<(Body<'b>, &'a [u8])>
+    ensures {
+      elim result [
+        | Some out ↦ specs.Following item count target (body_of body) (body_of out.0) code.now out.1.now
+        | None ↦ ⊤
+      ]
+    }
+{
+    let Some(src) = target else {
+        return Some((body, code))
+    };
+    let (_, width) = position(item.locals, src as usize)?;
+    if width != 5 {
+        return None;
+    }
+    Some(unpack(table, item, count, src, &[1, 1, 1, 1, 1], body, code)?)
+}
+
+fn selection<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    first: mir::Statement<'_>,
+    body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now)
+              (statement_of first ⨾ body_of body) code.now pair.0.now scopes.now debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let mir::Statement::Switch(value, arms, otherwise) = first {
+        let selector = total(item.locals)?;
+        if selector >= locals.len() {
+            return None;
+        }
+        let [33, bytes @ ..] = push(item.locals, value, 1, code)? else {
+            return None
+        };
+        let [2, 64, start @ ..] = local_index(bytes, selector)? else {
+            return None
+        };
+        let after = wasm::check_arm(module, locals, results, scopes.len(), start, false)?;
+        let target = match body.clone().next() {
+            Some(Assign(_, Extract(Copy(src), 0, _)))
+                if item.locals.get(src as usize) == Some(&5) => Some(src),
+            _ => None,
+        };
+        let more = branches(
+            module, locals, results, table, item, scopes, debt, selector, target, arms, otherwise,
+            start, after, calls,
+        )?;
+        let (left, tail) = after_selection(table, item, locals.len(), target, body, after)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, left, tail, more,
+        )?);
+    }
+    Some(scoped(
+        module, locals, results, table, item, scopes, debt, first, body, code, calls,
+    )?)
+}
+
+fn frame_size(item: Instance<'_>, root: u32) -> Option<u32>
+    ensures {
+      elim result [
+        | Some size ↦ specs.Frame item root size
+        | None ↦ ⊤
+      ]
+    }
+{
+    if let Some(()) = member(item.members, root, 0, FieldPart::Order, 19) {
+        return Some(19);
+    }
+    let (size, _) = record_size(item.members, root)?;
+    Some(size)
+}
+
+fn scoped<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    first: mir::Statement<'_>,
+    body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now)
+              (statement_of first ⨾ body_of body) code.now pair.0.now scopes.now debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let WithStorage(to, Ty::Term(root), child) = first {
+        let size = frame_size(item, root)?;
+        if size == 0 || size > 56 {
+            return None;
+        }
+        let reserved = (size + 7) / 8 * 8;
+        let (dst, width) = position(item.locals, to as usize)?;
+        if width != 1 || dst >= locals.len() {
+            return None;
+        }
+        let [35, 0, 65, limit, 0, 73, 4, 64, test @ ..] = code else {
+            return None
+        };
+        let [0, 11, expected @ ..] = test else {
+            return None
+        };
+        let [35, 0, 65, drop, 107, 36, 0, 35, 0, 33, idx @ ..] = expected else {
+            return None
+        };
+        if *drop as u32 != reserved || *limit as u32 != reserved + 192 {
+            return None;
+        }
+        let after = wasm::check_arm(module, locals, results, 0, test, false)?;
+        same(after, expected)?;
+        let start = local_index(idx, dst)?;
+        let ([35, 0, 65, release, 106, 36, 0, rest @ ..], later) = segment(
+            module,
+            locals,
+            results,
+            table,
+            item,
+            &[],
+            debt.checked_add(reserved as usize)?,
+            child,
+            start,
+            calls,
+        )?
+        else {
+            return None
+        };
+        if *release as u32 != reserved {
+            return None;
+        }
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, body, rest, later,
+        )?);
+    }
+    if let mir::Statement::Store(place, value) = &first {
+        if place.projections.len() == 0 && matches!(place.ty, Ty::Term(_)) {
+            let tail = record_store(table, item, locals.len(), place, *value, code)?;
+            return Some(segment(
+                module, locals, results, table, item, scopes, debt, body, tail, calls,
+            )?);
+        }
+    }
+    Some(continuation(
+        module, locals, results, table, item, scopes, debt, first, body, code, calls,
+    )?)
+}
+
+fn continuation<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    first: mir::Statement<'_>,
+    body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now)
+              (statement_of first ⨾ body_of body) code.now pair.0.now scopes.now debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let mir::Statement::Block(child) = first {
+        let [2, 64, start @ ..] = code else {
+            return None
+        };
+        let after = wasm::check_arm(module, locals, results, scopes.len(), start, false)?;
+        let ([11, end @ ..], next) = nested(
+            module, locals, results, table, item, scopes, debt, true, child, start, calls,
+        )?
+        else {
+            return None
+        };
+        same(after, end)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, body, after, next,
+        )?);
+    }
+    if let mir::Statement::Loop(child) = first {
+        let [3, 64, start @ ..] = code else {
+            return None
+        };
+        let after = wasm::check_arm(module, locals, results, scopes.len(), start, false)?;
+        let ([12, 0, 11, end @ ..], next) = nested(
+            module, locals, results, table, item, scopes, debt, true, child, start, calls,
+        )?
+        else {
+            return None
+        };
+        if !body.is_empty() {
+            return None;
+        }
+        same(after, end)?;
+        return Some((after, next));
+    }
+    if let Assign(to, mir::Rvalue::Load(place)) = first {
+        let (dst, width) = position(item.locals, to as usize)?;
+        if width == 2 || width == 6 {
+            let end = slice_load(table, item, locals.len(), to, place, code)?;
+            return Some(segment(
+                module, locals, results, table, item, scopes, debt, body, end, calls,
+            )?);
+        }
+        let (get, _, mid) = address(item, place, false, code)?;
+        let [opcode, 0, 0, 33, bytes @ ..] = mid else {
+            return None
+        };
+        if *opcode != get || width != 1 || dst >= locals.len() {
+            return None;
+        }
+        let rest = local_index(bytes, dst)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, body, rest, calls,
+        )?);
+    }
+    if let mir::Statement::Store(place, value) = first {
+        let (_, put, mid) = address(item, place, true, code)?;
+        let [opcode, 0, 0, rest @ ..] = push(item.locals, value, 1, mid)? else {
+            return None
+        };
+        if *opcode != put {
+            return None;
+        }
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, body, rest, calls,
+        )?);
+    }
+    Some(composition(
+        module, locals, results, table, item, scopes, debt, first, body, code, calls,
+    )?)
+}
+
+fn literal_bytes<'a>(
+    locals: &[usize],
+    dest: u32,
+    mut fields: List<'_, mir::Operand>,
+    raw: &[u8],
+    offset: u8,
+    code: &'a [u8],
+) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some rest ↦ specs.Bytes locals.now dest (map operand_of fields) raw.now offset code.now rest.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Some(field) = fields.next() else {
+        let [] = raw else { return None };
+        return Some(code);
+    };
+    let [value, remaining @ ..] = raw else {
+        return None
+    };
+    let Constant(Int(IntTy::U8), n) = field else {
+        return None
+    };
+    let [65, byte, 58, 0, index, tail @ ..] = push(locals, Copy(dest), 1, code)? else {
+        return None
+    };
+    if n != *value as u64 || *byte != *value || *byte >= 64 || *index != offset || offset >= 128 {
+        return None;
+    }
+    Some(literal_bytes(locals, dest, fields, remaining, offset + 1, tail)?)
+}
+
+fn order_array<'a, 'b>(
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    count: usize,
+    first: mir::Statement<'b>,
+    mut body: Body<'b>,
+    code: &'a [u8],
+) -> Option<(Body<'b>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Initializes table.now item count (statement_of first ⨾ body_of body) (body_of pair.0) code.now pair.1.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Assign(temp, Construct(Ty::Term(root), 0, fields)) = first else {
+        return None
+    };
+    let (_, width) = position(item.locals, temp as usize)?;
+    let mir::Statement::Store(place, Copy(src)) = body.next()? else {
+        return None
+    };
+    let Ty::Term(target) = place.ty else {
+        return None
+    };
+    let Copy(dest) = place.pointer else {
+        return None
+    };
+    if src != temp || target != root || width != 0 || place.projections.len() != 0 {
+        return None;
+    }
+    member(item.members, root, 0, FieldPart::Order, 19)?;
+    let tail = literal_bytes(
+        item.locals,
+        dest,
+        fields,
+        &[
+            16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+        ],
+        0,
+        code,
+    )?;
+    Some((body, tail))
+}
+
+fn composition<'a, 'b>(
+    module: &Module<'_>,
+    locals: &[ValueType],
+    results: &[ValueType],
+    table: &[Instance<'_>],
+    item: Instance<'_>,
+    scopes: &[bool],
+    debt: usize,
+    first: mir::Statement<'_>,
+    body: Body<'_>,
+    code: &'a [u8],
+    calls: &'b [Instruction],
+) -> Option<(&'a [u8], &'b [Instruction])>
+    ensures {
+        elim result [
+          | Some pair ↦ specs.Fragment table.now item (length locals.now)
+              (statement_of first ⨾ body_of body) code.now pair.0.now scopes.now debt
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let Assign(to, Construct(ty, 0, fields)) = first {
+        let (dst, size) = position(item.locals, to as usize)?;
+        if size == 0 {
+            let (left, after) = order_array(
+                table,
+                item,
+                locals.len(),
+                Assign(to, Construct(ty, 0, fields)),
+                body,
+                code,
+            )?;
+            return Some(segment(
+                module, locals, results, table, item, scopes, debt, left, after, calls,
+            )?);
+        }
+        if dst.checked_add(size)? > locals.len() {
+            return None;
+        }
+        let (sizes, mid) = aggregate(item.locals, fields, size, code)?;
+        let after = places(mid, dst, size)?;
+        if item.width == 4 && size == 4 {
+            let mut ending = body.clone();
+            if let Some(Return(Copy(src))) = ending.next() {
+                let [2, 2] = sizes.as_slice() else {
+                    return None
+                };
+                if debt != 0 || src != to || !ending.is_empty() {
+                    return None;
+                }
+                let [15, junk @ ..] = push(item.locals, Copy(src), 4, after)? else {
+                    return None
+                };
+                return Some((junk, calls));
+            }
+        }
+        let (left, tail) = unpack(table, item, locals.len(), to, &sizes, body, after)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, left, tail, calls,
+        )?);
+    }
+    if let Call(to, FunctionRef::Function(id, terms), args) = first {
+        let (index, next) = next_call(calls)?;
+        let target = *table.get(index)?;
+        if target.id != id {
+            return None;
+        }
+        arguments(item, terms, target.arguments)?;
+        let (dst, size) = position(item.locals, to as usize)?;
+        if size != target.width || dst.checked_add(size)? > locals.len() {
+            return None;
+        }
+        let [16, byte, after @ ..] = push_all(item.locals, args, target.sizes, code)? else {
+            return None
+        };
+        if *byte >= 128 || *byte as usize != index {
+            return None;
+        }
+        let placed = places(after, dst, size)?;
+        let (rest, start) = receive(table, item, locals.len(), to, size, body, placed)?;
+        return Some(segment(
+            module, locals, results, table, item, scopes, debt, rest, start, next,
+        )?);
+    }
+    let (rest, more) = line(module, locals, results, table, item, first, code, calls)?;
+    Some(segment(
+        module, locals, results, table, item, scopes, debt, body, rest, more,
+    )?)
+}
+
+fn prefix_size<'a>(locals: &'a [usize], sizes: &[usize]) -> Option<&'a [usize]>
+    ensures {
+        elim result [
+          | Some rest ↦ locals.now ≡ sizes.now ++ rest.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Some((size, rest)) = sizes.split_first() else {
+        return Some(locals)
+    };
+    let (first, later) = locals.split_first()?;
+    if *size != *first {
+        return None;
+    }
+    prefix_size(later, rest)
+}
+
+fn rounding(mut body: Body<'_>) -> Option<(ItemId, Body<'_>)>
+    ensures {
+        elim result [
+          | Some out ↦ body_of body ≡ specs.rounding out.0 (body_of out.1)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let Assign(6, mir::Rvalue::SizeOf(Ty::Term(0))) = body.next()? else {
+        return None
+    };
+    let Assign(3, Binary(Mul(Strict), Usize, Copy(0), Copy(6))) = body.next()? else {
+        return None
+    };
+    let Assign(9, Binary(Add(Strict), Usize, Copy(3), Constant(Usize, 65535))) = body.next()? else {
+        return None
+    };
+    let Assign(8, Binary(Div(Strict), Usize, Copy(9), Constant(Usize, 65536))) = body.next()? else {
+        return None
+    };
+    let Call(7, FunctionRef::Function(id, mut terms), mut args) = body.next()? else {
+        return None
+    };
+    let Copy(8) = args.next()? else { return None };
+    let Constant(Usize, 1) = args.next()? else {
+        return None
+    };
+    if terms.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(4, Binary(Mul(Strict), Usize, Copy(7), Constant(Usize, 65536))) = body.next()? else {
+        return None
+    };
+    let Assign(5, mir::Rvalue::Intrinsic(mir::Intrinsic::MapPages, mut input)) = body.next()? else {
+        return None
+    };
+    let Copy(4) = input.next()? else { return None };
+    if input.next().is_some() {
+        return None;
+    }
+    Some((id, body))
+}
+
+fn derive(
+    module: &Module<'_>,
+    table: &[Instance<'_>],
+    index: usize,
+    item: Instance<'_>,
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now → specs.Evidence (model_of module.now) table.now index item item.coverage
+    }
+{
+    match item.coverage {
+        Coverage::Arithmetic => {
+            let [1, 1] = item.sizes else { return None };
+            if item.width != 1 {
+                return None;
+            }
+            return binary_leaf(module, index, item.source);
+        }
+        Coverage::SliceCopy => {
+            let [2, 2] = item.sizes else { return None };
+            if item.width != 1 {
+                return None;
+            }
+            return slice_copy(module, index, item.source);
+        }
+        Coverage::Body => derive_body(module, table, index, item),
+        Coverage::Allocation => {
+            let source = item.source.get();
+            let Entry::Start = source.entry else {
+                return None
+            };
+            rounding(source.body)?;
+            derive_body(module, table, index, item)
+        }
+    }
+}
+
+fn derive_body(
+    module: &Module<'_>,
+    table: &[Instance<'_>],
+    index: usize,
+    item: Instance<'_>,
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now → specs.Derived (model_of module.now) table.now index item
+    }
+{
+    let source = item.source.get();
+    let Entry::Start = source.entry else {
+        return None
+    };
+    let (signature, locals, code) = module.definition(index)?;
+    prefix_size(item.locals, item.sizes)?;
+    inputs(source.parameters, item.sizes, &signature.parameters)?;
+    if signature.parameters.len() > locals.len() || signature.results.len() != item.width {
+        return None;
+    }
+    let (tail, _) = segment(
+        module,
+        locals,
+        &signature.results,
+        table,
+        item,
+        &[],
+        0,
+        source.body,
+        code,
+        module.code(index)?,
+    )?;
+    same(tail, &[0, 11])
+}
+
+fn graph(
+    module: &Module<'_>,
+    table: &[Instance<'_>],
+    index: usize,
+    items: &[Instance<'_>],
+) -> Option<()>
+    ensures { result ≡ Some tt → Typed module.now → specs.Checked module.now table.now index items.now }
+{
+    let Some((item, rest)) = items.split_first() else {
+        if module.function_count() != index.checked_add(4)? {
+            return None;
+        }
+        return Some(());
+    };
+    let function = item.source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    if item.arguments.len() != function.generics.parameter_count as usize {
+        return None;
+    }
+    let signature = module.signature(index)?;
+    inputs(function.parameters, item.sizes, &signature.parameters)?;
+    let [] = shape(function.result, item.width, &signature.results)? else {
+        return None
+    };
+    edges(
+        table,
+        *item,
+        AllStatements::new(function.body),
+        module.code(index)?,
+    )?;
+    derive(module, table, index, *item)?;
+    graph(module, table, index.checked_add(1)?, rest)
+}
+
+fn same(left: &[u8], right: &[u8]) -> Option<()>
+    ensures { result ≡ Some tt → left.now ≡ right.now }
+{
+    if left == right {
+        return Some(());
+    }
+    None
+}
+
+fn function<'a>(module: &'a Module<'_>, index: usize) -> Option<(&'a [ValueType], &'a [u8])>
+    ensures {
+        elim result [
+          | Some pair ↦ Typed module.now → Callee (model_of module.now) index unary
+              (record { locals = map scalar pair.0.now; code = pair.1.now })
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32] = signature.parameters.as_slice() else {
+        return None;
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None;
+    };
+    let [I32, rest @ ..] = locals else {
+        return None;
+    };
+    Some((rest, code))
+}
+
+fn entry(module: &Module<'_>, index: usize) -> Option<usize>
+    ensures {
+        elim result [
+          | Some body ↦ Typed module.now → (body < 128)
+              × Callee (model_of module.now) index unary (wrapper body)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (locals, code) = function(module, index)?;
+    let [] = locals else { return None };
+    let body = *code.get(8)?;
+    if body >= 128 {
+        return None;
+    }
+    same(code, &[65, 128, 10, 36, 1, 32, 0, 16, body, 11])?;
+    Some(body as usize)
+}
+
+fn buffer_code(code: &[u8], with_level: bool) -> Option<usize>
+    ensures {
+        elim result [
+          | Some body ↦ (body < 128) × (code.now ≡ (buffer_wrapper with_level body).code)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let [args @ .., 16, body, 11] = code else {
+        return None
+    };
+    if *body >= 128 {
+        return None;
+    }
+    let prefix = if with_level {
+        let [prefix @ .., 32, 4] = args else {
+            return None
+        };
+        prefix
+    } else {
+        args
+    };
+    same(
+        prefix,
+        &[
+            65, 128, 10, 36, 1, 32, 0, 65, 128, 128, 128, 8, 73, 4, 64, 0, 11, 32, 0, 63, 0, 65,
+            16, 116, 75, 4, 64, 0, 11, 32, 1, 63, 0, 65, 16, 116, 32, 0, 107, 75, 4, 64, 0, 11, 32,
+            0, 32, 1, 106, 65, 128, 128, 128, 40, 75, 4, 64, 0, 11, 32, 2, 65, 128, 128, 128, 8,
+            73, 4, 64, 0, 11, 32, 2, 63, 0, 65, 16, 116, 75, 4, 64, 0, 11, 32, 3, 63, 0, 65, 16,
+            116, 32, 2, 107, 75, 4, 64, 0, 11, 32, 2, 32, 3, 106, 65, 128, 128, 128, 40, 75, 4, 64,
+            0, 11, 32, 3, 4, 64, 32, 1, 4, 64, 32, 2, 32, 0, 32, 1, 106, 73, 32, 0, 32, 2, 32, 3,
+            106, 73, 113, 4, 64, 0, 11, 11, 11, 32, 0, 32, 1, 32, 2, 32, 3,
+        ],
+    )?;
+    Some(*body as usize)
+}
+
+fn buffer_entry(module: &Module<'_>, name: &str, with_level: bool) -> Option<usize>
+    ensures {
+        elim result [
+          | Some body ↦ Typed module.now → Port (model_of module.now) name.now with_level body
+          | None ↦ ⊤
+        ]
+    }
+{
+    let index = module.export(name)?;
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    if with_level {
+        let [I32, I32, I32, I32, I32] = signature.parameters.as_slice() else {
+            return None
+        };
+        let [I32, I32, I32, I32, I32] = locals else {
+            return None
+        };
+    } else {
+        let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
+            return None
+        };
+        let [I32, I32, I32, I32] = locals else {
+            return None
+        };
+    }
+    buffer_code(code, with_level)
+}
+
+fn buffer_entries(module: &Module<'_>) -> Option<(usize, usize, usize)>
+    ensures {
+        elim result [
+          | Some ids ↦ Typed module.now →
+              Port (model_of module.now) decompress false ids.0
+              × Port (model_of module.now) compress_level true ids.1
+              × Port (model_of module.now) compress false ids.2
+          | None ↦ ⊤
+        ]
+    }
+{
+    Some((
+        buffer_entry(module, "decompress", false)?,
+        buffer_entry(module, "compress_level", true)?,
+        buffer_entry(module, "compress", false)?,
+    ))
+}
+
+fn outer(module: &Module<'_>, index: usize) -> Option<usize>
+    ensures {
+        elim result [
+          | Some inner ↦ Typed module.now → (inner < 128)
+              × Callee (model_of module.now) index unary (bound inner)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (locals, code) = function(module, index)?;
+    let [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I64] = locals else {
+        return None;
+    };
+    let inner = *code.get(3)?;
+    if inner >= 128 {
+        return None;
+    }
+    same(code, &[32, 0, 16, inner, 33, 1, 32, 1, 15, 0, 11])?;
+    Some(inner as usize)
+}
+
+fn arithmetic(module: &Module<'_>, index: usize) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now → (form : Form)
+            × Callee (model_of module.now) index unary (stored form)
+    }
+{
+    let (locals, code) = function(module, index)?;
+    let [
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I64,
+    ] = locals
+    else {
+        return None;
+    };
+    if let Some(()) = same(
+        code,
+        &[
+            65, 6, 173, 32, 0, 173, 124, 34, 15, 167, 173, 32, 15, 82, 4, 64, 0, 11, 32, 15, 167,
+            33, 2, 32, 0, 65, 255, 255, 3, 110, 33, 5, 32, 5, 65, 1, 106, 33, 4, 65, 5, 32, 4, 108,
+            33, 3, 32, 2, 173, 32, 3, 173, 124, 34, 15, 167, 173, 32, 15, 82, 4, 64, 0, 11, 32, 15,
+            167, 33, 1, 32, 1, 15, 0, 11,
+        ],
+    ) {
+        return Some(());
+    }
+    same(
+        code,
+        &[
+            65, 6, 173, 32, 0, 173, 124, 34, 15, 167, 173, 32, 15, 82, 4, 64, 0, 11, 32, 15, 167,
+            33, 2, 32, 0, 65, 255, 255, 3, 110, 33, 5, 32, 5, 173, 65, 1, 173, 124, 34, 15, 167,
+            173, 32, 15, 82, 4, 64, 0, 11, 32, 15, 167, 33, 4, 65, 5, 173, 32, 4, 173, 126, 34, 15,
+            167, 173, 32, 15, 82, 4, 64, 0, 11, 32, 15, 167, 33, 3, 32, 2, 173, 32, 3, 173, 124,
+            34, 15, 167, 173, 32, 15, 82, 4, 64, 0, 11, 32, 15, 167, 33, 1, 32, 1, 15, 0, 11,
+        ],
+    )?;
+    Some(())
+}
+
+fn length(module: &Module<'_>, index: usize, source: &PackedFunction) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now →
+            Length (model_of module.now) index (function_of source.now)
+    }
+{
+    let function = source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    let mut expected = BodyBuf::new();
+    expected.push(&Assign(1, Extract(Copy(0), 0, 1)));
+    expected.push(&Return(Copy(1)));
+    if !function.body.is_same(&expected.as_body()) {
+        return None;
+    }
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I64,
+    ] = locals
+    else {
+        return None;
+    };
+    same(code, &[32, 1, 33, 2, 32, 2, 15, 0, 11])
+}
+
+fn expected_copy() -> BodyBuf
+    ensures { body_of result ≡ copy_body }
+{
+    let mismatch = user_abort();
+    let mut transfer = BodyBuf::new();
+    transfer.push(&Assign(8, Operand(Copy(2))));
+    transfer.push(&Assign(10, Extract(Copy(1), 0, 0)));
+    transfer.push(&Assign(9, Operand(Copy(10))));
+    transfer.push(&Bulk(
+        11,
+        BulkOp::CopyBytes,
+        List::new(&[Copy(8), Copy(9), Copy(3)]),
+    ));
+    let mut body = BodyBuf::new();
+    body.push(&Assign(2, Extract(Copy(0), 0, 0)));
+    body.push(&Assign(3, Extract(Copy(0), 0, 1)));
+    body.push(&Assign(5, Extract(Copy(1), 0, 1)));
+    body.push(&Assign(4, Binary(Ne, Usize, Copy(3), Copy(5))));
+    body.push(&Cond(Copy(4), mismatch.as_body(), Body::empty()));
+    body.push(&Assign(7, Binary(Ne, Usize, Copy(3), Constant(Usize, 0))));
+    body.push(&Cond(Copy(7), transfer.as_body(), Body::empty()));
+    body.push(&Return(Constant(Unit, 0)));
+    body
+}
+
+fn slice_copy(module: &Module<'_>, index: usize, source: &PackedFunction) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now →
+            SliceCopy (model_of module.now) index (function_of source.now)
+    }
+{
+    let function = source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    if !function.body.is_same(&expected_copy().as_body()) {
+        return None;
+    }
+    let (signature, locals, code) = module.definition(index)?;
+    let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I64,
+    ] = locals
+    else {
+        return None
+    };
+    same(
+        code,
+        &[
+            32, 0, 33, 4, 32, 1, 33, 5, 32, 3, 33, 7, 32, 5, 32, 7, 71, 33, 6, 32, 6, 4, 64, 0, 0,
+            5, 11, 32, 5, 65, 0, 71, 33, 8, 32, 8, 4, 64, 32, 4, 33, 9, 32, 2, 33, 11, 32, 11, 33,
+            10, 32, 9, 32, 10, 32, 5, 252, 10, 0, 0, 65, 0, 33, 12, 5, 11, 65, 0, 15, 0, 11,
+        ],
+    )
+}
+
+fn instruction(op: BinaryOp, ty: Ty) -> Option<(u8, ValueType, bool)>
+    ensures {
+        elim result [
+          | Some ins ↦ Direct (binary_op_of op) (ty_of ty) ins.0
+          | None ↦ ⊤
+        ]
+    }
+{
+    match (op, ty) {
+        (Lt, Usize) => Some((73, I32, true)),
+        (Lt, Int(IntTy::U32)) => Some((73, I32, true)),
+        (Gt, Usize) => Some((75, I32, true)),
+        (Add(Wrapping), Usize) => Some((106, I32, false)),
+        (Sub(Wrapping), Usize) => Some((107, I32, false)),
+        (Mul(Wrapping), Int(IntTy::U32)) => Some((108, I32, false)),
+        (Sub(Wrapping), Int(IntTy::U32)) => Some((107, I32, false)),
+        (Add(Wrapping), Int(IntTy::U64)) => Some((124, I64, false)),
+        (Mul(Wrapping), Int(IntTy::U64)) => Some((126, I64, false)),
+        _ => None,
+    }
+}
+
+fn expected_operation(op: BinaryOp, ty: Ty, choose: bool) -> BodyBuf
+    ensures { body_of result ≡ operation (binary_op_of op) (ty_of ty) choose }
+{
+    let mut body = BodyBuf::new();
+    let expression = Binary(op, ty, Copy(0), Copy(1));
+    if choose {
+        let mut left = BodyBuf::new();
+        left.push(&Assign(2, Operand(Copy(0))));
+        let mut right = BodyBuf::new();
+        right.push(&Assign(2, Operand(Copy(1))));
+        body.push(&Assign(3, expression));
+        body.push(&Cond(Copy(3), left.as_body(), right.as_body()));
+    } else {
+        body.push(&Assign(2, expression));
+    }
+    body.push(&Return(Copy(2)));
+    body
+}
+
+fn operation_entry(
+    module: &Module<'_>,
+    index: usize,
+    opcode: u8,
+    ty: ValueType,
+    choose: bool,
+) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now → Callee (model_of module.now) index
+            (operation_type (scalar ty)) (operation_code opcode (scalar ty) choose)
+    }
+{
+    let (signature, locals, code) = module.definition(index)?;
+    let [a, b] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [result] = signature.results.as_slice() else {
+        return None
+    };
+    let [x, y, z, rest @ ..] = locals else {
+        return None
+    };
+    if *a != ty || *b != ty || *result != ty || *x != ty || *y != ty || *z != ty {
+        return None;
+    }
+    if choose {
+        let [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I64] = rest else {
+            return None
+        };
+        same(
+            code,
+            &[
+                32, 0, 32, 1, opcode, 33, 3, 32, 3, 4, 64, 32, 0, 33, 2, 5, 32, 1, 33, 2, 11, 32,
+                2, 15, 0, 11,
+            ],
+        )
+    } else {
+        let [I32, I32, I32, I32, I32, I32, I32, I32, I32, I64] = rest else {
+            return None
+        };
+        same(code, &[32, 0, 32, 1, opcode, 33, 2, 32, 2, 15, 0, 11])
+    }
+}
+
+fn binary_leaf(module: &Module<'_>, index: usize, source: &PackedFunction) -> Option<()>
+    ensures {
+        result ≡ Some tt → Typed module.now →
+            BinaryLeaf (model_of module.now) index (function_of source.now)
+    }
+{
+    let function = source.get();
+    let Entry::Start = function.entry else {
+        return None
+    };
+    let mut statements = source.get().body;
+    let Assign(_, Binary(op, ty, _, _)) = statements.next()? else {
+        return None
+    };
+    let (opcode, scalar, choose) = instruction(op, ty)?;
+    if !function
+        .body
+        .is_same(&expected_operation(op, ty, choose).as_body())
+    {
+        return None;
+    }
+    operation_entry(module, index, opcode, scalar, choose)
+}
+
+fn expected_forward(id: ItemId) -> BodyBuf
+    ensures { body_of result ≡ forwarding id }
+{
+    let mut body = BodyBuf::new();
+    let fields = [Copy(5), Copy(7)];
+    body.push(&Assign(7, Extract(Copy(0), 0, 1)));
+    body.push(&Assign(5, Extract(Copy(0), 0, 0)));
+    body.push(&Assign(3, Construct(Ty::Term(1), 0, List::new(&fields))));
+    body.push(&Assign(7, Extract(Copy(1), 0, 1)));
+    body.push(&Assign(5, Extract(Copy(1), 0, 0)));
+    body.push(&Assign(4, Construct(Ty::Term(2), 0, List::new(&fields))));
+    body.push(&Call(
+        2,
+        FunctionRef::Function(id, List::empty()),
+        List::new(&[Copy(3), Copy(4), Constant(Int(IntTy::U32), 0)]),
+    ));
+    body.push(&Return(Copy(2)));
+    body
+}
+
+fn forward(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
+    ensures { result ≡ Some tt → Typed module.now → specs.Forward (model_of module.now) ids }
+{
+    let source = ids.table.get(ids.encode)?.source.get();
+    let Entry::Start = source.entry else {
+        return None
+    };
+    if !source
+        .body
+        .is_same(&expected_forward(ids.encoder_level).as_body())
+        || ids.level >= 128
+    {
+        return None;
+    }
+    let (signature, locals, code) = module.definition(ids.encode)?;
+    let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I32,
+        I64,
+    ] = locals
+    else {
+        return None
+    };
+    same(
+        code,
+        &[
+            32,
+            1,
+            33,
+            11,
+            32,
+            0,
+            33,
+            9,
+            32,
+            9,
+            32,
+            11,
+            33,
+            6,
+            33,
+            5,
+            32,
+            3,
+            33,
+            11,
+            32,
+            2,
+            33,
+            9,
+            32,
+            9,
+            32,
+            11,
+            33,
+            8,
+            33,
+            7,
+            32,
+            5,
+            32,
+            6,
+            32,
+            7,
+            32,
+            8,
+            65,
+            0,
+            16,
+            ids.level as u8,
+            33,
+            4,
+            32,
+            4,
+            15,
+            0,
+            11,
+        ],
+    )
+}
+
+fn decoder_body(mut outer: Body<'_>, id: ItemId) -> Option<Body<'_>>
+    ensures {
+        elim result [
+          | Some inner ↦ body_of outer ≡ decoding id (body_of inner)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let WithStorage(6, Ty::Term(3), mut frame) = outer.next()? else {
+        return None
+    };
+    let Return(Copy(2)) = outer.next()? else {
+        return None
+    };
+    let WithStorage(7, Ty::Term(4), mut inner) = frame.next()? else {
+        return None
+    };
+    if !outer.is_empty() || !frame.is_empty() {
+        return None;
+    }
+    let Call(15, FunctionRef::Function(callee, mut terms), mut args) = inner.next()? else {
+        return None
+    };
+    let GenericArg::Known(0) = terms.next()? else {
+        return None
+    };
+    let Copy(0) = args.next()? else { return None };
+    if callee != id || terms.next().is_some() || args.next().is_some() {
+        return None;
+    }
+    let Assign(14, Binary(Lt, Usize, Copy(15), Constant(Usize, 8))) = inner.next()? else {
+        return None
+    };
+    let Cond(Copy(14), mut early, other) = inner.next()? else {
+        return None
+    };
+    let Return(Constant(Int(IntTy::I32), 4294967294)) = early.next()? else {
+        return None
+    };
+    if !early.is_empty() || !other.is_empty() {
+        return None;
+    }
+    Some(inner)
+}
+
+fn decoder_code(code: &[u8], index: usize) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some inner ↦ (index < 128) × (code.now ≡ decode_prefix index ++ inner.now)
+            × ((middle : List ℕ) × (inner.now ≡ middle ++ decode_suffix))
+          | None ↦ ⊤
+        ]
+    }
+{
+    if index >= 128 {
+        return None;
+    }
+    let prefix = [
+        35,
+        0,
+        65,
+        208,
+        0,
+        73,
+        4,
+        64,
+        0,
+        11,
+        35,
+        0,
+        65,
+        16,
+        107,
+        36,
+        0,
+        35,
+        0,
+        33,
+        8,
+        35,
+        0,
+        65,
+        208,
+        0,
+        73,
+        4,
+        64,
+        0,
+        11,
+        35,
+        0,
+        65,
+        16,
+        107,
+        36,
+        0,
+        35,
+        0,
+        33,
+        9,
+        32,
+        0,
+        32,
+        1,
+        16,
+        index as u8,
+        33,
+        20,
+        32,
+        20,
+        65,
+        8,
+        73,
+        33,
+        19,
+        32,
+        19,
+        4,
+        64,
+        65,
+        126,
+        35,
+        0,
+        65,
+        32,
+        106,
+        36,
+        0,
+        15,
+        5,
+        11,
+    ];
+    let suffix = [
+        35, 0, 65, 16, 106, 36, 0, 35, 0, 65, 16, 106, 36, 0, 32, 4, 15, 0, 11,
+    ];
+    let (head, inner) = code.split_at_checked(prefix.len())?;
+    same(head, &prefix)?;
+    let (_, end) = inner.split_at_checked(inner.len().checked_sub(suffix.len())?)?;
+    same(end, &suffix)?;
+    Some(inner)
+}
+
+fn decoder(module: &Module<'_>, ids: Buffers<'_>) -> Option<()>
+    ensures { result ≡ Some tt → Typed module.now → specs.Decoder (model_of module.now) ids }
+{
+    let caller = ids.table.get(ids.decode)?;
+    let source = caller.source.get();
+    let len = ids.table.get(ids.narrow)?;
+    let [] = caller.arguments else { return None };
+    let [2] = len.sizes else { return None };
+    if len.width != 1 {
+        return None;
+    }
+    arguments(*caller, List::new(&[GenericArg::Known(0)]), len.arguments)?;
+    let Entry::Start = source.entry else {
+        return None
+    };
+    decoder_body(source.body, len.id)?;
+    let (signature, locals, code) = module.definition(ids.decode)?;
+    let [I32, I32, I32, I32] = signature.parameters.as_slice() else {
+        return None
+    };
+    let [I32] = signature.results.as_slice() else {
+        return None
+    };
+    let [I64] = narrow(146, locals)? else {
+        return None
+    };
+    decoder_code(code, ids.narrow)?;
+    Some(())
+}
+
+fn inspect_bound(bytes: &[u8], buffers: Option<Buffers<'_>>) -> Option<()>
+    ensures {
+        result ≡ Some tt → (m : Model) × Decodes bytes.now m × Valid m × Certificate m
+            × elim buffers [
+                | Some ids ↦ specs.Ports m ids
+                    × Length m ids.narrow (function_of ids.length.now)
+                    × Length m ids.wide (function_of ids.length.now)
+                    × specs.Graph m ids.table.now
+                | None ↦ ⊤
+              ]
+    }
+{
+    let Ok(module) = Module::validate(bytes) else {
+        return None;
+    };
+    let wrapper = module.export("compress_bound")?;
+    let body = entry(&module, wrapper)?;
+    let inner = outer(&module, body)?;
+    arithmetic(&module, inner)?;
+    if let Some(ids) = buffers {
+        if !module.has_memory_maximum(8192) {
+            return None;
+        }
+        let (decode, level, encode) = buffer_entries(&module)?;
+        if decode != ids.decode || level != ids.level || encode != ids.encode {
+            return None;
+        }
+        linked_entry(ids.table, decode, ids.decoder, false)?;
+        linked_entry(ids.table, level, ids.encoder_level, true)?;
+        linked_entry(ids.table, encode, ids.encoder, false)?;
+        forward(&module, ids)?;
+        decoder(&module, ids)?;
+        length(&module, ids.narrow, ids.length)?;
+        length(&module, ids.wide, ids.length)?;
+        graph(&module, ids.table, 0, ids.table)?;
+    }
+    Some(())
+}
+
+fn pack(body: &BodyBuf, variables: &[Ty]) -> PackedFunction
+    ensures {
+        function_of result ≡ record {
+          generics = record { parameter_count = 0; terms = [] };
+          parameters = [ usize ];
+          result = usize;
+          variables = map ty_of variables.now;
+          body = body_of body.now;
+        }
+    }
+{
+    PackedFunction::new(&Function {
+        generics: Generics {
+            parameter_count: 0,
+            terms: List::empty(),
+        },
+        parameters: List::new(&[Usize]),
+        result: Usize,
+        variables: List::new(variables),
+        entry: Entry::Start,
+        body: body.as_body(),
+    })
+}
+
+fn expected_bound(inner: ItemId) -> PackedFunction
+    ensures { function_of result ≡ bound_mir inner }
+{
+    let mut body = BodyBuf::new();
+    body.push(&Call(
+        1,
+        FunctionRef::Function(inner, List::empty()),
+        List::new(&[Copy(0)]),
+    ));
+    body.push(&Return(Copy(1)));
+    pack(
+        &body,
+        &[
+            Usize,
+            NonNull,
+            NonNull,
+            Usize,
+            Int(IntTy::U32),
+            Unit,
+            RawPointer,
+            NonNull,
+            NonNull,
+        ],
+    )
+}
+
+fn expected_size() -> PackedFunction
+    ensures { function_of result ≡ size_mir }
+{
+    let mut body = BodyBuf::new();
+    body.push(&Assign(2, Binary(Add(Strict), Usize, Constant(Usize, 6), Copy(0))));
+    body.push(&Assign(
+        5,
+        Binary(Div(Strict), Usize, Copy(0), Constant(Usize, 65535)),
+    ));
+    body.push(&Assign(4, Binary(Add(Strict), Usize, Copy(5), Constant(Usize, 1))));
+    body.push(&Assign(3, Binary(Mul(Strict), Usize, Constant(Usize, 5), Copy(4))));
+    body.push(&Assign(1, Binary(Add(Strict), Usize, Copy(2), Copy(3))));
+    body.push(&Return(Copy(1)));
+    pack(
+        &body,
+        &[
+            Usize,
+            Usize,
+            Usize,
+            Usize,
+            Usize,
+            NonNull,
+            NonNull,
+            Usize,
+            Int(IntTy::U32),
+            Unit,
+            RawPointer,
+            NonNull,
+            NonNull,
+        ],
+    )
+}
+
+pub fn check_bound<level l>(
+    bytes: &[u8],
+    root: ItemId,
+    entry: &PackedFunction,
+    inner: ItemId,
+    callee: &PackedFunction,
+    buffers: Option<Buffers<'_>>,
+) -> Option<()>
+where
+    l >= 1,
+    logic l
+    ensures {
+        result ≡ Some tt → (program : Program)
+        → program.functions root ≡ some (function_of entry.now)
+        → program.functions inner ≡ some (function_of callee.now)
+        → (m : Model) × Decodes bytes.now m × Valid m × Refines program root m
+            × ((ids : Buffers) → buffers ≡ Some ids → specs.Sequences program root m ids)
+    }
+{
+    if !entry.is_same(&expected_bound(inner)) {
+        return None;
+    }
+    if !callee.is_same(&expected_size()) {
+        return None;
+    }
+    inspect_bound(bytes, buffers)
+}

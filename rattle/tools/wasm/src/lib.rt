@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![targets("x86_64-linux")]
+#![total(derives)]
+#![never_panics]
 
 mod binary;
 mod execute;
@@ -10,15 +12,16 @@ mod validate;
 
 use binary::Reader;
 pub use execute::{Fault, Instance, Value};
+pub use validate::check_arm;
 
 ghost { from RattleWasm.Binary use Signed32, Signed64, Unsigned, Unsigned64 };
-ghost { from RattleWasm.Module use Decodes, Index, Valid, Vector, magic, Module as Model };
-ghost { from RattleWasm.Machine use Exported };
+ghost { from RattleWasm.Module use Decodes, Index, Valid, Vector, magic };
+ghost { from RattleWasm.Machine use Callee, Exported };
 ghost { from native.List use get_elem? };
 ghost { from std.List use map };
 
 #[total]
-fn unsigned(input: &mut &[u8], left: u8) -> Option<u32>
+pub fn unsigned(input: &mut &[u8], left: u8) -> Option<u32>
     ensures { (value : ℕ) → result ≡ Some value → Unsigned left input.old.now value input.new.now }
     ensures complete {
         (value : ℕ) (rest : List ℕ) → left ≤ 5 → Unsigned left input.old.now value rest
@@ -65,7 +68,7 @@ fn unsigned64(input: &mut &[u8], left: u8) -> Option<u64>
 }
 
 #[total]
-fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
+pub fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
     ensures { (value : ℕ) → result ≡ Some value → Signed32 left input.old.now value input.new.now }
 {
     let (first, tail) = input.split_first()?;
@@ -94,7 +97,7 @@ fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
 }
 
 #[total]
-fn signed64(input: &mut &[u8], left: u8) -> Option<u64>
+pub fn signed64(input: &mut &[u8], left: u8) -> Option<u64>
     ensures { (value : ℕ) → result ≡ Some value → Signed64 left input.old.now value input.new.now }
 {
     let (first, tail) = input.split_first()?;
@@ -285,9 +288,10 @@ pub struct Jump {
 }
 
 #[derive(Drop)]
-struct Body {
+struct Body<'a> {
     ty: usize,
     locals: Vec<ValueType>,
+    encoded: &'a [u8],
     code: Vec<Instruction>,
     jumps: Vec<Jump>,
 }
@@ -300,11 +304,13 @@ pub struct Module<'a> {
     globals: Vec<Global>,
     data: Vec<Segment<'a>>,
     exports: Vec<Export<'a>>,
-    bodies: Vec<Body>,
+    bodies: Vec<Body<'a>>,
 }
 
 impl<'a> Module<'a> {
-    pub fn function_count(&self) -> usize {
+    pub fn function_count(&self) -> usize
+        ensures { result ≡ length self.now.functions }
+    {
         self.functions.len()
     }
 
@@ -355,6 +361,39 @@ impl<'a> Module<'a> {
         Some(self.bodies.get(index)?.locals.as_slice())
     }
 
+    pub fn has_memory_maximum(&self, pages: usize) -> bool
+        ensures {
+            result ≡ true → (l : types.Limits) × (self.now.memory ≡ Some l)
+                × (l.maximum ≡ pages)
+        }
+    {
+        let Some(limits) = self.memory else {
+            return false
+        };
+        limits.maximum == pages
+    }
+
+    pub fn definition(&self, index: usize) -> Option<(&Signature, &[ValueType], &'a [u8])>
+        ensures {
+            elim result [
+              | Some found ↦ specs.Typed self.now →
+                  Callee (specs.model-of self.now) index (specs.signature found.0.now)
+                    (record {
+                      locals = map specs.scalar (drop (length found.0.now.parameters) found.1.now);
+                      code = found.2.now;
+                    })
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let body = self.bodies.get(index)?;
+        Some((
+            self.types.get(body.ty)?,
+            body.locals.as_slice(),
+            body.encoded,
+        ))
+    }
+
     pub fn code(&self, index: usize) -> Option<&[Instruction]>
         ensures {
             elim result [
@@ -385,8 +424,9 @@ impl<'a> Module<'a> {
                   × specs.Sections (drop 8 bytes.now) specs.empty last count parsed []
                   × (length parsed.functions ≡ length parsed.bodies)
                   × specs.Counted count parsed.data
-                  × (model : Model) × Decodes bytes.now model × specs.Matches parsed model
-                  × Valid model × specs.Typed parsed
+                  × Decodes bytes.now (specs.model-of parsed)
+                  × specs.Matches parsed (specs.model-of parsed)
+                  × Valid (specs.model-of parsed) × specs.Typed parsed
               | Err _ ↦ ⊤
             ]
         }

@@ -69,7 +69,7 @@ wasm_js = record {
   has_fetch = λ _ _. false;
   page_size = 65536;
   has_system_calls = false;
-  has_mapping = false;
+  has_mapping = true;
   has_threads = false;
   has_thread_locals = false;
 }
