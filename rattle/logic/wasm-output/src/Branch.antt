@@ -28,9 +28,9 @@ from RattleWasmOutput.Operators use Aimed, Direct, less-signed, unequal-word
 from RattleWasmOutput.Rules use
     Among, Case, Emits, Sites, aborts, assigns, computes, conds, copied, copies as transfer,
     counted, default-arm, done, ended, exits, first-key, found, function-lands, guarded-copy,
-    later-case, next-key, no-gets, no-keys, none-passed, nothing, one-get, one-passed, passes,
-    picks, prepare, returns, sets, signed, switches, test-arm, this, through,
-    transfer as finish-copy, worded
+    later-case, next-key, no-gets, no-keys, no-projections, none-passed, nothing, one-get,
+    one-passed, passes, picks, prepare, returns, sets, signed, switches, test-arm, this, through,
+    transfer as finish-copy, unrestricted, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words
 from native.Decide use dec_lt, ℕ_discrete
@@ -159,7 +159,7 @@ emits bound low near small =
       (conds (copied refl (one-get (byte omega) no-gets)) (taken low small) skipped
         (assigns (signed (positive omega small λ last. absurd omega)) (byte omega) refl omega done)
         (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
-        (returns (copied refl (one-get (byte omega) no-gets))))
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 -- Whatever the MIR function returns for an argument, calling the export with the argument's
 -- word returns the result's word.
@@ -293,7 +293,7 @@ select-emits {sites} =
         (first-key (byte omega) (positive omega omega λ last. absurd omega)
           (next-key (byte omega) (positive omega omega λ last. absurd omega) no-keys))
         arm-typed default-arm)
-      (each-arm {sites = sites}) done
+      (each-arm {sites = sites}) (λ _ _. unrestricted) no-projections done
 
 pub check-selection : (ctx : Running) (code : List ℕ)
     → Option (Fragment (λ _ _ _ _. ⊥, (λ _ _ _ _ _. ⊥, ctx)) ([ true ], selection, code, []))
@@ -392,7 +392,7 @@ pub binary-emits :
 binary-emits scalar false direct =
     computes direct (copied refl (one-get (byte omega) no-gets))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 binary-emits {opcode = opcode} scalar true direct =
     let s = operation-type scalar in
     let env = context [ s ] s (operation-code opcode scalar true).locals in
@@ -403,7 +403,7 @@ binary-emits {opcode = opcode} scalar true direct =
         (then (get (byte omega) refl) (then (set (byte omega) refl) end))
         (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
         (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega done)
-        (returns (copied refl (one-get (byte omega) no-gets))))
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 pub binary-leaf : {m : Module} {i : ℕ} {f : Function} → BinaryLeaf m i f → Leaf m i f [ 1, 1 ] 1
 binary-leaf checked = (operation-type checked.3, operation-code checked.2 checked.3 checked.4,
@@ -420,9 +420,9 @@ pub copy-emits : {sites : Sites} {reads writes stacks : Type 0}
     → Emits 1 sites reads writes stacks
         [ 2, 2, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1 ]
         23 [] copy-body copy-entry.code []
-copy-emits may = sets (picks refl omega (byte omega)) (byte omega) refl omega (
-    sets (picks refl omega (byte omega)) (byte omega) refl omega (
-      sets (picks refl omega (byte omega)) (byte omega) refl omega (
+copy-emits may = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+    sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      sets (picks omega omega (byte omega)) (byte omega) refl omega (
         computes unequal-word (copied refl (one-get (byte omega) no-gets))
           (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
           (conds {c = copy-context} {ls' = []} (copied refl (one-get (byte omega) no-gets))
@@ -445,7 +445,7 @@ copy-emits may = sets (picks refl omega (byte omega)) (byte omega) refl omega (
                                     (then (set (byte omega) refl) end))))))))))))
               (prepare refl (passes (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
                 omega
-                (prepare refl (picks refl omega (byte omega)) (byte omega) refl omega (
+                (prepare refl (picks omega omega (byte omega)) (byte omega) refl omega (
                   prepare refl (passes (copied refl (one-get (byte omega) no-gets))) (byte omega)
                     refl omega
                     (finish-copy (copied refl (one-get (byte omega) no-gets))
@@ -453,7 +453,7 @@ copy-emits may = sets (picks refl omega (byte omega)) (byte omega) refl omega (
                       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
                       (byte omega) (positive omega omega λ last. absurd omega) (byte omega) refl
                       omega))))
-              (returns (nothing (positive omega omega λ last. absurd omega))))))))
+              (returns (λ e. omega) (nothing (positive omega omega λ last. absurd omega))))))))
 
 pub copy-leaf : {m : Module} {i : ℕ} {f : Function} → SliceCopy m i f → Leaf m i f [ 2, 2 ] 1
 copy-leaf checked = (copy-signature, copy-entry, [ 1, 1, 1, 1, 0, 1, 1, 1, 1, 1 ], checked.0, refl,

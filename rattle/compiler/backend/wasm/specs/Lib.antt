@@ -3,63 +3,91 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod specs ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, same_or_not
 from Rattle.mir.specs.Items use function_of
-from Rattle.mir.specs.Meaning use ty_of
+from Rattle.mir.specs.Meaning use operand_of, place_of, project, ty_of
+from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
 from Rattle.mir.specs.Walks use all_in_body
-from Rattle.mir.types use ty-IntTy as Integer, ty-Ty as MirTy
-from Rattle.wasm.specs use Matches
+from Rattle.mir.types use rvalue-Projection as Projection, ty-IntTy as Integer, ty-Ty as MirTy
+from Rattle.wasm.specs use model-of, scalar as wasm-scalar, signature as wasm-signature
 from Rattle.wasm.types use Body, Call, I32, I64, Instruction, Module, Op, Signature, ValueType
-from Rattle.wasm_output.types use Argument, Buffers, Instance
-from RattleDenotation.Context use Context
+from Rattle.wasm_output.types use Argument, Buffers, Coverage, FieldPart, Instance
+from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Denotation use context_of
 from RattleDenotation.Expressions use Locals, read_callee, read_known
 from RattleDenotation.Program use Program
-from RattleLanguage.Options use repeat, traverse
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Options use bind, repeat, traverse, ◌>>=◌
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use
-    Body as Mir, FunctionRef, GenericArg, Statement, Term, Ty, call, const_term, function, generic,
-    gt, impl_term, int, known, lt, type_term, u32, u64, u8, usize
+    Arms, Body as Mir, FunctionRef, GenericArg, IntTy, Operand, Place as Path, Repr, Rvalue,
+    Statement, Term, Ty, TypeDefinition, abort, add, assign, binary as binary-expr, bool, call,
+    const_term, constant, copy, default_repr, deref, div, field_of, function, generic, gt,
+    impl_term, int, intrinsic, known, lt, map_pages, mul, named_term, non_null, size_of, skip,
+    strict, type_term, u32, u64, u8, unreachable, user_abort, usize, ◌⨾◌
 from RattleLanguage.Target use wasm_js
 from RattleLanguage.Types use
-    Concrete, Declarations, Environment, a_const, add_terms, concrete_term, instantiate, lookup,
-    no_args, part_of, scalar, witness_of
+    Concrete, Declarations, Environment, GenericArgs, a_const, add_terms, array_of, compare_numbers,
+    concrete_term, instance_of, instantiate, lookup, no_args, part_of, scalar, variants_of,
+    witness_of
 from RattleLanguage.Value use Callee
 from RattleMemory.Memory use Memory
+from RattleWasm.Execution use zeros
 from RattleWasm.Machine use Callee as Definition, Store, pages
 from RattleWasm.Module use Limits, Module as Model
 from RattleWasm.Typing use i32, i64
 from RattleWasmOutput.Allocate use
-    Element, codec-site, entry as zeros-entry, signature as zeros-signature, widths as zeros-widths,
-    work, zeros-emits
-from RattleWasmOutput.Branch use binary-leaf, operation, operation-code, operation-type
+    Element, Ready, codec-site, entry as zeros-entry, signature as zeros-signature,
+    widths as zeros-widths, work, zeros-emits
+from RattleWasmOutput.Branch use
+    BinaryLeaf, SliceCopy, binary-leaf, operation, operation-code, operation-type
 from RattleWasmOutput.CompressBound use Refines
 from RattleWasmOutput.Decompress use
     Subrange, block-loop, body as decoding, emits, header, header-code, initialized, loop-code,
     payload, payload-code, prefix, read-header, setup, setup-code, sliced, slots, started, suffix,
     validate-header, validated-header, validation-code, variables
 from RattleWasmOutput.Dispatch use dispatch, dispatched, instructions, signature as arity-signature
+from RattleWasmOutput.Fill use Order
+use RattleWasmOutput.Layouts as L
 from RattleWasmOutput.Linking use Row, leaf-row
-from RattleWasmOutput.Operators use Aimed, less-word, more-word
-from RattleWasmOutput.Records use DecoderTypes, ReaderTypes, decoder-layouts
-from RattleWasmOutput.Rules use CallSite, Emitting, Maps, total
+from RattleWasmOutput.Operators use
+    Aimed, Locates, Storage, View, Width, WriteAs, address-view, layout-storage, less-word, member,
+    more-word, numeric, root-place
+from RattleWasmOutput.Records use agree, supported
+from RattleWasmOutput.Rules use
+    Address, Among, Builds, CallSite, Case, Cases, Computes, Covers, Emits, Emitting, Encodes,
+    Follow, Literals, Maps, Readable, Receive, Unpacks, later-case, packed-bytes, slice-decodes,
+    slice-layout, this, token-decodes, token-layout, total
 from RattleWasmOutput.Runs use Platform
-from RattleWasmOutput.Sequence use Codec, Idle, Verified, decode, encode, encode-level
+from RattleWasmOutput.Sequence use
+    Codec, Idle, Request, Runs, Trace, Verified, decode, encode, encode-level, sequence
 from RattleWasmOutput.Stack use Buffered
 from RattleWasmOutput.Take use
-    entry as take-entry, signature as take-signature, take-emits, widths as take-widths,
-    work as take-body
+    ReaderTypes, entry as take-entry, signature as take-signature, take-emits,
+    widths as take-widths, work as take-body
 from RattleWasmOutput.Wrapper use
-    Port, Rows, compress, compress-level, decompress, forward-code, forward-row, forwarding,
-    signature, widths
+    Helper, Port, Rows, binary, compress, compress-level, decompress, forward-code, forward-row,
+    forwarding, heap, signature, transfer, widths
 from native.Bool use eqb
-from native.List use get_elem?, length, length-append, length-map
+from native.List use drop, get_elem?, length, length-append, length-drop, length-map
 from std.Bool use Bool, false, true
 from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+pub mod Allows
+
+abbrev part-of : FieldPart → L.Part
+part-of FieldPart.Order = L.part-order
+part-of FieldPart.Tokens = L.part-tokens
+part-of FieldPart.Address = L.part-address
+part-of FieldPart.Record = L.part-record
+part-of FieldPart.Scalar = L.part-scalar
+part-of FieldPart.Flag = L.part-flag
+part-of FieldPart.Slice = L.part-slice
+part-of FieldPart.Pointer = L.part-pointer
+part-of FieldPart.Length = L.part-length
 
 abbrev pub argument : Argument → Term
 argument (Argument.«Type» ty) = type_term (ty_of ty)
@@ -162,9 +190,9 @@ read-arguments ctx locals ts (first ∷ rest) expected tracks
     rw (eq, head)
       (grind (tracks i a closed found, read-arguments ctx locals ts rest tail tracks more))
 
-tracked : (caller : Instance) (d : Declarations) (ctx : Context)
+pub tracked : (caller : Instance) (d : Declarations) (ctx : Context)
     → context_of d (function_of caller.source.now) (map value caller.arguments.now) ≡ some ctx
-    → (ctx.declarations ≡ d) × Tracks (environment caller) ctx.environment
+    → Tracks (environment caller) ctx.environment
 tracked caller d ctx built =
     let xs = caller.arguments.now in
     let gen = (function_of caller.source.now).generics in
@@ -177,11 +205,9 @@ tracked caller d ctx built =
         (add_terms d.target (part_of d d.limits.max_type_depth) terms (map some (map value xs)))
         built-env.1 in
     let actual : built-env.0 ≡ ctx.environment = grind only built-env.2 in
-    let tracks : Tracks (environment caller) ctx.environment =
-      subst (Tracks (environment caller)) (equal.1 ∙ actual) (
-        track d terms (map argument xs) (map some (map value xs)) (parameters xs)
-          (grind (length-map xs argument, length-map xs value, length-map (map value xs) some))) in
-    (grind only built-env.2, tracks)
+    subst (Tracks (environment caller)) (equal.1 ∙ actual) (
+      track d terms (map argument xs) (map some (map value xs)) (parameters xs)
+        (grind (length-map xs argument, length-map xs value, length-map (map value xs) some)))
 
 pub resolved :
     (caller callee : Instance) (d : Declarations) (ctx : Context) (args : List GenericArg)
@@ -191,7 +217,7 @@ pub resolved :
     → read_callee ctx locals (function callee.id args)
       ≡ some (record { id = callee.id; generic_args = map value callee.arguments.now })
 resolved caller callee d ctx args built ok locals =
-    let tracks = (tracked caller d ctx built).1 in
+    let tracks = tracked caller d ctx built in
     grind (read-arguments ctx locals (environment caller) args callee.arguments.now tracks ok)
 
 abbrev pub target : Op → List ℕ → List ℕ
@@ -271,6 +297,287 @@ Layout item s =
     × (length s.parameters ≡ total item.sizes.now)
     × (length s.results ≡ item.width)
 
+abbrev pub Failure : Mir
+Failure = abort user_abort ⨾ unreachable ⨾ skip
+
+abbrev pub Word : Instance → Rvalue → List ℕ → List ℕ → Type 0
+Word item rv code tail =
+    (d : Declarations) (ctx : Context)
+    → context_of d (function_of item.source.now) (represented item).generic_args ≡ some ctx
+    → Computes ctx item.locals.now rv code tail
+
+abbrev pub reversed : ℕ → Bool
+reversed = L.reversed
+
+abbrev pub record_widths : ℕ → ℕ → List ℕ
+record_widths = L.record_widths
+
+pub length-widths : (last n : ℕ) → length (record_widths last n) ≡ n
+length-widths = L.length-widths
+
+abbrev pub offsets : ℕ → ℕ → List ℕ
+offsets = L.offsets
+
+abbrev pub path_of : FieldPart → List Projection
+path_of FieldPart.Tokens = []
+path_of FieldPart.Order = []
+path_of FieldPart.Address = []
+path_of FieldPart.Record = []
+path_of FieldPart.Scalar = []
+path_of FieldPart.Slice = []
+path_of FieldPart.Flag = []
+path_of FieldPart.Pointer = [ Projection.Field 0 0 ]
+path_of FieldPart.Length = [ Projection.Field 0 1 ]
+
+abbrev pub field_type : FieldPart → Concrete
+field_type p = L.field_type (part-of p)
+
+abbrev pub writable : FieldPart → Type 0
+writable part = field_type part ≡ scalar (int u32)
+
+abbrev pub normal_field : FieldPart → Type 0
+normal_field part =
+    (part ≡ FieldPart.Flag → ⊥)
+    × (part ≡ FieldPart.Slice → ⊥)
+    × (part ≡ FieldPart.Record → ⊥)
+    × (part ≡ FieldPart.Tokens → ⊥)
+    × (part ≡ FieldPart.Order → ⊥)
+
+pub field-view : (part : FieldPart) → normal_field part → View u32 2 (field_type part)
+field-view FieldPart.Scalar _ = numeric
+field-view FieldPart.Flag impossible = absurd (impossible.0 refl)
+field-view FieldPart.Slice impossible = absurd (impossible.1 refl)
+field-view FieldPart.Record impossible = absurd (impossible.2 refl)
+field-view FieldPart.Pointer _ = address-view
+field-view FieldPart.Address _ = address-view
+field-view FieldPart.Tokens impossible = absurd (impossible.3 refl)
+field-view FieldPart.Order impossible = absurd (impossible.4 refl)
+field-view FieldPart.Length _ = numeric
+
+abbrev WordMember : Context → ℕ → ℕ → FieldPart → ℕ → Type 0
+WordMember ctx root index part off =
+    (src : Operand)
+    → Locates ctx (project (field_of (deref src (generic root)) 0 index) (path_of part)) src
+        (field_type part) off
+
+abbrev pub Member : Context → ℕ → ℕ → FieldPart → ℕ → Type 0
+Member ctx root index part off = L.Member ctx root index (part-of part) off
+
+pub as-word : (ctx : Context) (root index : ℕ) (part : FieldPart) (off : ℕ)
+    → normal_field part
+    → Member ctx root index part off
+    → WordMember ctx root index part off
+as-word _ _ _ FieldPart.Scalar _ _ x = x
+as-word _ _ _ FieldPart.Length _ _ x = x
+as-word _ _ _ FieldPart.Pointer _ _ x = x
+as-word _ _ _ FieldPart.Address _ _ x = x
+as-word _ _ _ FieldPart.Tokens _ impossible _ = absurd (impossible.3 refl)
+as-word _ _ _ FieldPart.Order _ impossible _ = absurd (impossible.4 refl)
+as-word _ _ _ FieldPart.Flag _ impossible _ = absurd (impossible.0 refl)
+as-word _ _ _ FieldPart.Slice _ impossible _ = absurd (impossible.1 refl)
+as-word _ _ _ FieldPart.Record _ impossible _ = absurd (impossible.2 refl)
+
+abbrev requirement : (ℕ × ℕ × FieldPart × ℕ) → ℕ × ℕ × L.Part × ℕ
+requirement f = (f.0, f.1, part-of f.2, f.3)
+
+abbrev pub Layouts : Context → List (ℕ × ℕ × FieldPart × ℕ) → Type 0
+Layouts ctx fields = L.Layouts ctx (map requirement fields)
+
+abbrev pub check-layouts :
+    (ctx : Context) (fields : List (ℕ × ℕ × FieldPart × ℕ)) → Option (Layouts ctx fields)
+check-layouts ctx fields = L.check-layouts ctx (map requirement fields)
+
+abbrev pub Frame : Instance → ℕ → ℕ → Type 0
+Frame item root size =
+    (ctx : Context)
+    → Layouts ctx item.members.now
+    → (align : ℕ) × Storage (generic root) size align ctx
+
+abbrev pub Bytes : List ℕ → ℕ → List Operand → List ℕ → ℕ → List ℕ → List ℕ → Type 0
+Bytes locals dest fields raw offset code rest =
+    (fields ≡ map (λ x. constant (int u8) x) raw) × Literals locals dest offset raw code rest
+
+abbrev found : {A : Type 0} (v : Option A) → Option ((x : A) × (v ≡ some x))
+found none = none
+found (some x) = some (x, refl)
+
+abbrev pub Records : Declarations → List Instance → Type 0
+Records d table =
+    (item : Instance) (i : ℕ)
+    → get_elem? table i ≡ some item
+    → (ctx : Context)
+    → context_of d (function_of item.source.now) (represented item).generic_args ≡ some ctx
+    → Layouts ctx item.members.now
+
+abbrev sink-types : ℕ → Option TypeDefinition
+sink-types zero = some record {
+  generics = record { parameter_count = 0; terms = [ named_term 1 [] ] };
+  variants = [ [ generic 0, usize, int u32, int u32 ] ];
+  repr = default_repr;
+  hides_niche = false;
+}
+sink-types (suc zero) = some record {
+  generics = record { parameter_count = 0; terms = [] };
+  variants = [ [ non_null, usize ] ];
+  repr = default_repr;
+  hides_niche = false;
+}
+sink-types _ = none
+
+abbrev sink-context : Context
+sink-context = record {
+  declarations = record {
+    target = wasm_js;
+    limits = record { max_type_depth = 2 };
+    types = sink-types;
+    impls = λ _. none;
+    any_trait = 0;
+    thread_locals = λ _. none;
+  };
+  environment = [ some (instance_of 0 no_args) ];
+}
+
+abbrev accepts-offset : ℕ → Bool
+accepts-offset off =
+    elim (check-layouts sink-context [
+      (0, 3, FieldPart.Scalar, off),
+      (0, 0, FieldPart.Pointer, 0),
+      (0, 0, FieldPart.Length, 4),
+      (0, 0, FieldPart.Slice, 0),
+      (0, 4, FieldPart.Record, 20),
+    ]) [ none ↦ false | some _ ↦ true ]
+
+pub sink-verdicts : (accepts-offset 16 ≡ true) × (accepts-offset 12 ≡ false)
+sink-verdicts = (refl, refl)
+
+abbrev pub ValidLayouts : Declarations → List Instance → Type 0
+ValidLayouts d table =
+    (item : Instance) (i : ℕ)
+    → get_elem? table i ≡ some item
+    → L.Valid d (function_of item.source.now).generics (represented item).generic_args
+        (map requirement item.members.now)
+
+pub checked-records :
+    (d : Declarations) (table : List Instance) → ValidLayouts d table → Records d table
+checked-records d table valid item i e ctx built =
+    L.checked d (function_of item.source.now).generics (represented item).generic_args
+      (map requirement item.members.now) (valid item i e) ctx built
+
+abbrev pub Includes : List (ℕ × ℕ × FieldPart × ℕ) → ℕ → ℕ → FieldPart → ℕ → Type 0
+Includes fields root index part offset =
+    (ctx : Context) → Layouts ctx fields → Member ctx root index part offset
+
+abbrev pub IncludesRecord : List (ℕ × ℕ × FieldPart × ℕ) → ℕ → ℕ → ℕ → Type 0
+IncludesRecord fields root last = Includes fields root last FieldPart.Record
+
+abbrev pub Access : Instance → Place → Bool → List ℕ → List ℕ → ℕ → ℕ → Type 0
+Access item place store code rest get set =
+    (ty : Ty) × (kind : IntTy) × (e off : ℕ) × Width ty kind e get set
+    × Address item.locals.now (operand_of place.pointer) off 0 code rest
+    × (own : Concrete) × View kind e own
+    × (store ≡ true → WriteAs kind e own)
+    × ((ctx : Context)
+        → Layouts ctx item.members.now
+        → Aimed ctx
+        → Locates ctx (place_of place) (operand_of place.pointer) own off)
+
+abbrev pub Fragment : List Instance → Instance → ℕ → Mir → List ℕ → List ℕ → List Bool → ℕ → Type 0
+Fragment table item count body code rest scopes debt =
+    (d : Declarations) (ctx : Context) (m : Model) (platform : Platform) (initial : Store)
+    (p n q k : ℕ)
+    → context_of d (function_of item.source.now) (represented item).generic_args ≡ some ctx
+    → Ready m platform initial × Layouts ctx item.members.now
+    → Emitting item.width
+        (CallSite ctx (Linked table), (Maps m platform (Buffered initial p n q k), ctx)) (Unit {0})
+        (Unit {0}) (Unit {0}) item.locals.now count debt scopes body code rest
+
+abbrev pub Initializes : List Instance → Instance → ℕ → Mir → Mir → List ℕ → List ℕ → Type 0
+Initializes table item count body left code tail =
+    (rest : List ℕ) (scopes : List Bool) (debt : ℕ)
+    → Fragment table item count left tail rest scopes debt
+    → Fragment table item count body code rest scopes debt
+
+abbrev pub goal-of : Option ℕ → Option (ℕ × ℕ)
+goal-of none = none
+goal-of (some dst) = some (dst, 5)
+
+abbrev pub Following : Instance → ℕ → Option ℕ → Mir → Mir → List ℕ → List ℕ → Type 0
+Following item count dst body rest code tail =
+    (ctx : Context)
+    → Layouts ctx item.members.now
+    → Follow ctx (Unit {0}) item.locals.now count (goal-of dst) body rest code tail
+
+abbrev pub Branches :
+    List Instance → Instance → ℕ → List Bool → ℕ → ℕ → Option ℕ → Arms → List ℕ → List ℕ → Type 0
+Branches table item count scopes debt selector dst arms code after =
+    (cases : List Case) × Cases selector scopes after arms code cases
+    × ((x : Case) → Among x cases → Fragment table item count x.1 x.2 x.3 x.0 debt)
+    × ((x : Case) → Among x cases → Builds item.locals.now (goal-of dst) x.1)
+
+pub add-branch : {p : Case → Type 0} {x : Case} {xs : List Case}
+    → p x
+    → ((y : Case) → Among y xs → p y)
+    → (y : Case) → Among y (x ∷ xs)
+    → p y
+add-branch first rest _ this = first
+add-branch first rest y (later-case e) = rest y e
+
+abbrev pub Line : List Instance → Instance → ℕ → Statement → List ℕ → List ℕ → Type 0
+Line table item count first code tail =
+    (more : Mir) (rest : List ℕ) (scopes : List Bool) (debt : ℕ)
+    → Fragment table item count more tail rest scopes debt
+    → Fragment table item count (first ⨾ more) code rest scopes debt
+
+abbrev pub Unpacked : Instance → ℕ → ℕ → List ℕ → Mir → Mir → List ℕ → List ℕ → Type 0
+Unpacked item count src sizes body rest code tail =
+    (ctx : Context)
+    → Layouts ctx item.members.now
+    → Unpacks ctx (Unit {0}) item.locals.now count src sizes body rest code tail
+
+abbrev pub Received : Instance → ℕ → ℕ → ℕ → Mir → Mir → List ℕ → List ℕ → Type 0
+Received item count target width body rest code tail =
+    (ctx : Context)
+    → Layouts ctx item.members.now
+    → Receive ctx (Unit {0}) item.locals.now count target width body rest code tail
+
+abbrev pub Between : Instance → ℕ → Statement → List ℕ → List ℕ → Type 0
+Between item count first code mid =
+    (src : ℕ) (sizes : List ℕ) (body rest : Mir) (tail : List ℕ)
+    → Unpacked item count src sizes body rest mid tail
+    → Unpacked item count src sizes (first ⨾ body) rest code tail
+
+abbrev pub Derived : Model → List Instance → ℕ → Instance → Type 0
+Derived m table i item =
+    (s : Signature) × (locals : List ValueType) × (code later : List ℕ) × (item.locals.now
+      ≡ item.sizes.now ++ later)
+    × Definition m i (wasm-signature s)
+        (record { locals = map wasm-scalar (drop (length s.parameters) locals); code = code })
+    × (length s.parameters ≡ total item.sizes.now)
+    × (length s.results ≡ item.width)
+    × (length s.parameters ≤ length locals)
+    × Fragment table item (length locals) (function_of item.source.now).body code [ 0, 11 ] [] 0
+
+abbrev pub rounding : ℕ → Mir → Mir
+rounding id rest =
+    assign 6 (size_of (generic 0))
+    ⨾ assign 3 (binary-expr (mul strict) usize (copy 0) (copy 6))
+    ⨾ assign 9 (binary-expr (add strict) usize (copy 3) (constant usize 65535))
+    ⨾ assign 8 (binary-expr (div strict) usize (copy 9) (constant usize 65536))
+    ⨾ call 7 (function id []) [ copy 8, constant usize 1 ]
+    ⨾ assign 4 (binary-expr (mul strict) usize (copy 7) (constant usize 65536))
+    ⨾ assign 5 (intrinsic map_pages [ copy 4 ])
+    ⨾ rest
+
+abbrev pub Evidence : Model → List Instance → ℕ → Instance → Coverage → Type 0
+Evidence m table i item Coverage.Body = Derived m table i item
+Evidence m table i item Coverage.Allocation =
+    Derived m table i item
+    × (id : ℕ) × (rest : Mir) × ((function_of item.source.now).body ≡ rounding id rest)
+Evidence m table i item Coverage.Arithmetic =
+    (item.sizes.now ≡ [ 1, 1 ]) × (item.width ≡ 1) × BinaryLeaf m i (function_of item.source.now)
+Evidence m table i item Coverage.SliceCopy =
+    (item.sizes.now ≡ [ 2, 2 ]) × (item.width ≡ 1) × SliceCopy m i (function_of item.source.now)
+
 abbrev pub Checked : Module → List Instance → ℕ → List Instance → Type 0
 Checked runtime _ i [] = length runtime.functions ≡ suc (suc (suc (suc i)))
 Checked runtime table i (item ∷ rest) =
@@ -281,10 +588,70 @@ Checked runtime table i (item ∷ rest) =
     × ((t : ℕ) × (s : Signature) × (get_elem? runtime.functions i ≡ some t)
         × (get_elem? runtime.types t ≡ some s)
         × Layout item s)
+    × Evidence (model-of runtime) table i item item.coverage
     × Checked runtime table (suc i) rest
 
 abbrev pub Graph : Model → List Instance → Type 0
-Graph m table = (runtime : Module) × Matches runtime m × Checked runtime table 0 table
+Graph m table =
+    (runtime : Module) × (model-of runtime ≡ m)
+    × Checked runtime table 0 table
+    × (l : Limits) × (m.memory ≡ some l)
+    × (l.maximum ≡ 8192)
+
+checked-at :
+    (runtime : Module) (table : List Instance) (start : ℕ) (rest : List Instance) (offset i : ℕ)
+    (item : Instance)
+    → Checked runtime table start rest
+    → get_elem? rest offset ≡ some item
+    → start + offset ≡ i
+    → Evidence (model-of runtime) table i item item.coverage
+checked-at runtime table start [] offset i item checked found _ = absurd (grind only found)
+checked-at runtime table start (head ∷ _) zero i item checked found at =
+    let same = some-injective head item found in
+    let here : i ≡ start = omega at in rw (← same, here) checked.5
+checked-at runtime table start (_ ∷ rest) (suc offset) i item checked found at =
+    checked-at runtime table (suc start) rest offset i item checked.6 found (omega at)
+
+zero-count : (locals : List ValueType) → length (zeros (map wasm-scalar locals)) ≡ length locals
+zero-count [] = refl
+zero-count (_ ∷ rest) = ap suc (zero-count rest)
+
+pub derived-row :
+    (m : Model) (table : List Instance) (i : ℕ) (item : Instance) (program : Program)
+    (platform : Platform) (initial : Store) (p n q k : ℕ)
+    → Ready m platform initial
+    → ((ctx : Context)
+        → context_of program.declarations
+            (function_of item.source.now)
+            (represented item).generic_args
+          ≡ some ctx
+        → Layouts ctx item.members.now)
+    → Derived m table i item
+    → program.functions item.id ≡ some (function_of item.source.now)
+    → Row program platform
+        (Linked table)
+        (Buffered initial p n q k)
+        (Unit {0})
+        (Unit {0})
+        (Unit {0})
+        m
+        (represented item)
+        i item.sizes.now item.width
+derived-row m table i item program platform initial p n q k ready layouts derived found =
+    let s = derived.0 in
+    let locals = derived.1 in
+    let later = drop (length s.parameters) locals in
+    let count : total item.sizes.now + length (zeros (map wasm-scalar later)) ≡ length locals =
+      omega (derived.6, derived.8, zero-count later, length-drop (length s.parameters) locals) in
+    let width : length (wasm-signature s).results ≡ item.width =
+      length-map s.results wasm-scalar ∙ derived.7 in
+    (function_of item.source.now, wasm-signature s,
+      record { locals = map wasm-scalar later; code = derived.2 }, [ 0, 11 ], derived.3, found,
+      derived.5, width, length-map s.parameters wasm-scalar ∙ derived.6,
+      λ ctx built.
+        rw (width, ← derived.4, count)
+          (derived.9 program.declarations ctx m platform initial p n q k built
+            (ready, layouts ctx built)))
 
 abbrev pub Root : List Instance → ℕ → ℕ → Bool → Type 0
 Root table i id level = Linked table (record { id = id; generic_args = [] }) i (widths level) 1
@@ -465,12 +832,19 @@ zeros-row m table program initial p n q k l index item size checked aimed exact 
       found, checked.10, refl, refl,
       λ ctx built.
         let facts = tracked item program.declarations ctx built in
-        let target : Aimed ctx = rw facts.0 aimed in
+        let decls : ctx.declarations ≡ program.declarations =
+          grind only
+            (bind_found
+              (instantiate program.declarations (function_of item.source.now).generics
+                (map value item.arguments.now))
+              (λ env. some (record { declarations = program.declarations; environment = env }))
+              built).2 in
+        let target : Aimed ctx = rw decls aimed in
         let element : Element ctx size = elim ty [
           | inl (e, w) ↦
-              inl (rw (facts.1 0 (Argument.«Type» (MirTy.Int Integer.U8)) (λ _ _. refl) e) refl, w)
+              inl (rw (facts 0 (Argument.«Type» (MirTy.Int Integer.U8)) (λ _ _. refl) e) refl, w)
           | inr (e, w) ↦
-              inr (rw (facts.1 0 (Argument.«Type» (MirTy.Int Integer.U32)) (λ _ _. refl) e) refl, w)
+              inr (rw (facts 0 (Argument.«Type» (MirTy.Int Integer.U32)) (λ _ _. refl) e) refl, w)
         ] in
         let helper = checked.1 in
         let call : CallSite ctx (Linked table) (function helper.id []) checked.0 [ 1, 1 ] 1 =
@@ -585,7 +959,11 @@ pub decoder-row :
     → program.functions ids.decoder ≡ some (function_of ports.7.0.source.now)
     → ((ctx : Context)
         → context_of program.declarations (function_of ports.7.0.source.now) [] ≡ some ctx
-        → DecoderTypes ctx
+        → (Storage (generic 3) 16 4 ctx
+            × Storage (generic 4) 12 4 ctx
+            × (Aimed ctx → Encodes ctx (deref (copy 6) (generic 3)) (copy 6) false [ 4, 4, 4, 1 ])
+            × (Aimed ctx → Encodes ctx (deref (copy 7) (generic 4)) (copy 7) false [ 4, 4, 4 ])
+            × L.Member ctx 3 2 L.part-flag 12)
           × Emitting 1
               (CallSite ctx (Linked ids.table.now), (Maps m platform Good, ctx))
               (Unit {0})
@@ -625,7 +1003,7 @@ decoder-row m ids program platform Good ports found inner =
       [], [ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1 ] ++ variables, found, check.11, refl, refl,
       λ ctx built.
         let resume = inner ctx built in
-        let layouts = decoder-layouts ctx resume.0 in
+        let layouts = resume.0 in
         let call : CallSite ctx (Linked ids.table.now) (function len.id [ known 0 ]) ids.narrow
             [ 2 ] 1 =
           (represented len,
@@ -686,14 +1064,65 @@ each x _ _ decode = x
 each _ y _ encode-level = y
 each _ _ z encode = z
 
+choice : (m : Model) (table : List Instance) (i : ℕ) (item : Instance) (c : Coverage)
+    → Evidence m table i item c
+    → Derived m table i item ⊎ Helper m i (function_of item.source.now) item.sizes.now item.width
+choice m table i item Coverage.Body e = inl e
+choice m table i item Coverage.Allocation e = inl e.0
+choice m table i item Coverage.Arithmetic e = inr (rw (e.0, e.1) (binary e.2))
+choice m table i item Coverage.SliceCopy e = inr (rw (e.0, e.1) (transfer e.2))
+
 pub verified :
     (m : Model) (ids : Buffers) (program : Program) (bound : ℕ) (a b : Concrete)
     (built : program.declarations.target ≡ wasm_js)
     → Refines program bound m
     → Ports m ids
-    → ((memory : List ℕ) (p n q k : ℕ)
-        → Idle memory
-        → Rows m program wasm_js built (Linked ids.table.now) memory p n q k)
+    → Graph m ids.table.now
+    → ((item : Instance) (i : ℕ)
+        → get_elem? ids.table.now i ≡ some item
+        → program.functions item.id ≡ some (function_of item.source.now))
+    → ValidLayouts program.declarations ids.table.now
     → Verified program bound (source ids) a b m built (body ids) (Linked ids.table.now)
-verified m ids program bound a b built measure ports rows =
+verified m ids program bound a b built measure ports graph quoted layouts =
     (measure, each ports.0 ports.1 ports.2, each ports.3 ports.4 ports.5, rows)
+  where
+    rows : (memory : List ℕ) (p n q k : ℕ)
+        → Idle memory
+        → Rows m program wasm_js built (Linked ids.table.now) memory p n q k
+    rows memory p n q k idle callee i sizes width link =
+        let item = link.0 in
+        let found = quoted item i link.1 in
+        let ready : Ready m (wasm_js, pages memory) (heap 1280 memory) =
+          (graph.3, graph.4, graph.5, refl, idle.1) in
+        let evidence =
+          checked-at graph.0 ids.table.now 0 ids.table.now i i item graph.2 link.1 omega in
+        rw (link.2, link.3, link.4)
+          (elim (choice m ids.table.now i item item.coverage (rw (← graph.1) evidence)) [
+            | inl step ↦ inr (
+                derived-row m ids.table.now i item program (wasm_js, pages memory)
+                  (heap 1280 memory) p n q k ready
+                  (checked-records program.declarations ids.table.now layouts item i link.1) step
+                  found)
+            | inr helper ↦ inl (function_of item.source.now, found, helper)
+          ])
+
+abbrev pub Sequences : Program → ℕ → Model → Buffers → Type 1
+Sequences program bound m ids =
+    (a b : Concrete)
+    → program.declarations.target ≡ wasm_js
+    → ((item : Instance) (i : ℕ)
+        → get_elem? ids.table.now i ≡ some item
+        → program.functions item.id ≡ some (function_of item.source.now))
+    → ValidLayouts program.declarations ids.table.now
+    → (cursor : ℕ) (memory : List ℕ) (requests : List Request) → Idle memory
+    → Runs program bound (source ids) a b memory requests
+    → Trace m cursor memory requests
+
+pub sequences : (program : Program) (bound : ℕ) (m : Model) (ids : Buffers)
+    → Refines program bound m
+    → Ports m ids
+    → Graph m ids.table.now
+    → Sequences program bound m ids
+sequences program bound m ids measure ports graph a b built quoted layouts =
+    sequence program bound (source ids) a b m built (body ids) (Linked ids.table.now)
+      (verified m ids program bound a b built measure ports graph quoted layouts)

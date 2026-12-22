@@ -20,6 +20,8 @@ mod stamp;
 mod wasm;
 mod whole;
 
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
 use crate::{bodies, config};
 use backend::Generator;
 use base::ItemId;
@@ -40,17 +42,22 @@ use schedule::{STEPS_PER_CRATE, Schedule};
 const DEFINITIONS_OF_A_BRIEF_BUILD: usize = 1024;
 
 /// The pool may grow to `most_threads`.
-#[never_panics]
 #[unconfined]
 pub fn build(
     arguments: &Arguments<'_>,
     pool: &Pool,
     started: &Started,
     most_threads: usize,
-) -> Result<(), String> {
+) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
     let listed = crates::parse(&arguments.inputs, arguments)?;
     if arguments.target == resolve::BuildTarget::WasmJs {
-        if listed.iter().any(|it| it.built().is_some()) {
+        if listed.iter().any(
+            |it|
+                panics_only_if { ⊥ }
+            { it.built().is_some() },
+        ) {
             return Err(String::from("error: wasm-js requires source crates"));
         }
         if arguments.wasm_exports.is_empty() {
@@ -64,7 +71,6 @@ pub fn build(
 }
 
 /// The borrow checker can only shorten a parameter's inner lifetime, so this is a function.
-#[never_panics]
 #[unconfined]
 fn lend_together(
     arguments: &Arguments<'_>,
@@ -72,11 +78,12 @@ fn lend_together(
     pool: &Pool,
     started: &Started,
     most_threads: usize,
-) -> Result<(), String> {
+) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
     build_listed(arguments, &*listed, pool, &*started, most_threads)
 }
 
-#[never_panics]
 #[unconfined]
 fn build_listed<'a>(
     arguments: &Arguments<'_>,
@@ -84,7 +91,9 @@ fn build_listed<'a>(
     pool: &Pool,
     started: &'a Started,
     most_threads: usize,
-) -> Result<(), String> {
+) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
     let schedule = Schedule::new(arguments.limits, arguments.effort(), arguments.level());
     let mut build = Build::new();
     if pool.threads() == 1 {

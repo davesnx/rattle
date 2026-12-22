@@ -155,7 +155,8 @@ emits : {sites : Sites} {op : BinaryOp} {opcode : ℕ} {wide : ℕ → ℕ} {f :
 emits rule =
     checks rule (copied refl (one-get (byte omega) no-gets))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
-      (byte omega) refl omega omega omega (returns (copied refl (one-get (byte omega) no-gets)))
+      (byte omega) refl omega omega omega
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 -- Whatever the MIR function returns for two arguments, calling the export with their words
 -- returns the result's word. Runs that fault on overflow are not covered.

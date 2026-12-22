@@ -1,18 +1,19 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use i32, u16, u32, u64, u8
 from RattleLanguage.Value use
     Value, Values, aggregate, from_values, has_nan, have_nan, int, next_value, no_values, ptr, unit
 from native.Bool use ltb
-from native.List use get_elem?, length, length-append
+from native.List use get_elem?, length
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The Wasm word of a value that takes one. A number outside its type has none, and a pointer's
 -- word is its address, without its provenance.
@@ -27,22 +28,83 @@ scalar (int u64 (pos n)) = only_if (ltb n (2 ^ 64)) n
 scalar (int i32 (pos n)) = only_if (ltb n (2 ^ 31)) n
 scalar (int i32 (negsuc n)) = only_if (ltb n (2 ^ 31)) (2 ^ 32 - suc n)
 scalar (ptr pointer) = only_if (ltb pointer.address (2 ^ 32)) pointer.address
+scalar (aggregate _ _ (next_value v no_values)) = scalar v
 scalar _ = none
 
-abbrev wide : Option (List ℕ) → Option (List ℕ)
-wide (some (x ∷ y ∷ xs)) = some (x ∷ y ∷ xs)
-wide _ = none
+abbrev pub flat : Values → Option (List ℕ)
+flat no_values = some []
+flat (next_value first rest) = bind (scalar first) λ n. bind (flat rest) λ ns. some (n ∷ ns)
 
-abbrev mutual
-  pub words : Value → Option (List ℕ)
-  words (aggregate _ _ no_values) = none
-  words (aggregate _ _ (next_value _ no_values)) = none
-  words (aggregate _ _ fields) = wide (flat fields)
-  words v = bind (scalar v) λ n. some [ n ]
+abbrev pick : Option ℕ → Value → Option (List ℕ)
+pick (some n) v = some [ n ]
+pick none (aggregate _ _ (next_value _ no_values)) = none
+pick none (aggregate _ _ fields) = flat fields
+pick none v = none
 
-  pub flat : Values → Option (List ℕ)
-  flat no_values = some []
-  flat (next_value first rest) = bind (words first) λ ns. bind (flat rest) λ ms. some (ns ++ ms)
+abbrev base : Value → Option (List ℕ)
+base v = pick (scalar v) v
+
+abbrev expand : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+expand (some ws) _ = some ws
+expand none inner = bind inner λ ws. only_if (ltb 2 (length ws)) ws
+
+abbrev pub fields-of : Values → Option (List ℕ)
+fields-of no_values = some []
+fields-of (next_value (aggregate ty i inner) vs) =
+    bind (expand (base (aggregate ty i inner)) (fields-of inner))
+      λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)
+fields-of (next_value v vs) = bind (base v) λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)
+
+abbrev nested : Value → Option (List ℕ)
+nested (aggregate _ _ fields) = bind (fields-of fields) λ ws. only_if (ltb 2 (length ws)) ws
+nested _ = none
+
+abbrev prefer : Option (List ℕ) → Value → Option (List ℕ)
+prefer (some ws) _ = some ws
+prefer none v = nested v
+
+abbrev pub words : Value → Option (List ℕ)
+words v = prefer (base v) v
+
+pub base-words : (v : Value) (ws : List ℕ) → base v ≡ some ws → words v ≡ some ws
+base-words v ws e = ap (λ x. prefer x v) e
+
+pub short : (v : Value) (ws : List ℕ) → length ws < 3 → words v ≡ some ws → base v ≡ some ws
+short v ws small e = go (base v) refl
+  where
+    impossible : (x : Option (List ℕ)) → bind x (λ xs. only_if (ltb 2 (length xs)) xs) ≡ some ws → ⊥
+    impossible none is = absurd (cc is)
+    impossible (some xs) is = absurd (grind (is, small))
+
+    long : (x : Value) → nested x ≡ some ws → ⊥
+    long (aggregate _ _ fields) is = impossible (fields-of fields) is
+    long _ is = absurd (cc is)
+
+    go : (x : Option (List ℕ)) → base v ≡ x → base v ≡ some ws
+    go none eq = absurd (long v (sym (ap (λ x. prefer x v) eq) ∙ e))
+    go (some xs) eq = eq ∙ sym (ap (λ x. prefer x v) eq) ∙ e
+
+pub fields-step : (v : Value) (vs : Values)
+    → fields-of (next_value v vs) ≡ bind (words v) λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)
+fields-step (aggregate ty i inner) vs = go (base (aggregate ty i inner))
+  where
+    go : (o : Option (List ℕ))
+        → bind (expand o (fields-of inner)) (λ xs. bind (fields-of vs) λ ys. some (xs ++ ys))
+          ≡ bind (prefer o (aggregate ty i inner)) λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)
+    go none = refl
+    go (some _) = refl
+fields-step v vs =
+    ap (λ o. bind o λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)) (sym (plain (base v)))
+  where
+    plain : (o : Option (List ℕ)) → prefer o v ≡ o
+    plain none = refl
+    plain (some _) = refl
+
+pub fields-cons : (v : Value) (vs : Values) (xs ys : List ℕ)
+    → words v ≡ some xs
+    → fields-of vs ≡ some ys
+    → fields-of (next_value v vs) ≡ some (xs ++ ys)
+fields-cons v vs xs ys x y = rw (fields-step v vs, x, y) refl
 
 abbrev single : List ℕ → Option ℕ
 single [ n ] = some n
@@ -66,91 +128,153 @@ word-words v n is = go (words v) refl
         e ∙ ap (λ y. some [ y ]) same
     go (some (x ∷ y ∷ zs)) e = absurd (cc (subst (λ x. bind x single ≡ some n) e is))
 
-pub flat-cons : (v : Value) (vs : Values) (ns ms : List ℕ)
-    → words v ≡ some ns
-    → flat vs ≡ some ms
-    → flat (next_value v vs) ≡ some (ns ++ ms)
-flat-cons v vs ns ms first rest = rw (first, rest) refl
+pub scalar-word : (v : Value) (n : ℕ) → scalar v ≡ some n → word v ≡ some n
+scalar-word v n e = one-word v n (base-words v [ n ] (ap (λ x. pick x v) e))
 
-pub together : (ty : _) (v w : Value) (vs : Values) (ws : List ℕ)
-    → 2 ≤ length ws
-    → flat (next_value v (next_value w vs)) ≡ some ws
-    → words (aggregate ty 0 (next_value v (next_value w vs))) ≡ some ws
-together ty v w vs [] size e = absurd omega
-together ty v w vs [ x ] size e = absurd omega
-together ty v w vs (x ∷ y ∷ xs) size e = ap wide e
-
-positive : (v : Value) (ws : List ℕ) → words v ≡ some ws → 0 < length ws
-positive v [] e = absurd grind
-positive v (x ∷ xs) e = omega
+no-nan : (v : Value) (n : ℕ) → scalar v ≡ some n → has_nan v ≡ false
+no-nan (aggregate _ _ (next_value v no_values)) n e = rw (no-nan v n e) refl
+no-nan _ _ e = grind
 
 pub uncons : (first : Value) (rest : Values) (ws : List ℕ)
     → flat (next_value first rest) ≡ some ws
-    → (ns ms : List ℕ) × (words first ≡ some ns)
-      × (flat rest ≡ some ms)
-      × (ns ++ ms ≡ ws)
-      × (0 < length ns)
-uncons first rest ws e = go (words first) refl (flat rest) refl
+    → (n : ℕ) × (ns : List ℕ) × (scalar first ≡ some n) × (flat rest ≡ some ns) × (n ∷ ns ≡ ws)
+uncons first rest ws e = go (scalar first) refl (flat rest) refl
   where
-    go : (a : Option (List ℕ))
-        → words first ≡ a
+    go : (a : Option ℕ)
+        → scalar first ≡ a
         → (b : Option (List ℕ)) → flat rest ≡ b
-        → (ns ms : List ℕ) × (words first ≡ some ns)
-          × (flat rest ≡ some ms)
-          × (ns ++ ms ≡ ws)
-          × (0 < length ns)
-    go none p b q = absurd (cc (rw p at e))
-    go (some ns) p none q = absurd (cc (rw (p, q) at e))
-    go (some ns) p (some ms) q = (ns, ms, p, q, cc (rw (p, q) at e), positive first ns p)
+        → (n : ℕ) × (ns : List ℕ) × (scalar first ≡ some n) × (flat rest ≡ some ns) × (n ∷ ns ≡ ws)
+    go none p b q =
+        absurd (cc (subst (λ x. bind x (λ n. bind (flat rest) λ ns. some (n ∷ ns)) ≡ some ws) p e))
+    go (some n) p none q = absurd (cc (
+          subst (λ x. bind x (λ ns. some (n ∷ ns)) ≡ some ws) q
+            (subst (λ x. bind x (λ n. bind (flat rest) λ ns. some (n ∷ ns)) ≡ some ws) p e)))
+    go (some n) p (some ns) q = (n, ns, p, q,
+        cc (
+          subst (λ x. bind x (λ ns. some (n ∷ ns)) ≡ some ws) q
+            (subst (λ x. bind x (λ n. bind (flat rest) λ ns. some (n ∷ ns)) ≡ some ws) p e)))
 
-mutual
-  pub quiet-words : (v : Value) (ws : List ℕ) → words v ≡ some ws → has_nan v ≡ false
-  quiet-words (aggregate ty k fields) ws is = quiet-fields fields ws (grind is)
-  quiet-words _ ws is = grind
-
-  quiet-fields : (fields : Values) (ws : List ℕ) → flat fields ≡ some ws → have_nan fields ≡ false
-  quiet-fields no_values ws is = refl
-  quiet-fields (next_value v vs) ws is =
-      let p = uncons v vs ws is in rw (quiet-words v p.0 p.2, quiet-fields vs p.1 p.3) refl
-
-pub enough : (fields : Values) (ws : List ℕ)
-    → flat fields ≡ some ws
-    → length (from_values fields) ≤ length ws
-enough no_values ws e = omega
-enough (next_value v vs) ws e =
-    let p = uncons v vs ws e in omega (p.5, ap length p.4, length-append p.0 p.1, enough vs p.1 p.3)
-
-just : (ns : List ℕ) → length ns ≡ 1 → (x : ℕ) × (ns ≡ [ x ])
-just [] small = absurd omega
-just [ x ] small = (x, refl)
-just (x ∷ y ∷ xs) small = absurd omega
-
+-- A field of a struct has its word at the field's index among the struct's words.
 pub flat-at : (fields : Values) (ws : List ℕ) (index : ℕ) (f : Value)
     → flat fields ≡ some ws
-    → length ws ≡ length (from_values fields)
     → get_elem? (from_values fields) index ≡ some f
     → (n : ℕ) × (word f ≡ some n) × (get_elem? ws index ≡ some n)
-flat-at no_values ws index f e count has = absurd (cc has)
-flat-at (next_value v vs) ws zero f e count has =
-    let p = uncons v vs ws e in
-    let h =
-      just p.0 (omega (count, p.5, ap length p.4, length-append p.0 p.1, enough vs p.1 p.3)) in
-    let same : v ≡ f = cc has in
-    (h.0, one-word f h.0 (rw (← same, ← h.1) p.2), rw (← p.4, h.1) refl)
-flat-at (next_value v vs) ws (suc i) f e count has =
-    let p = uncons v vs ws e in
-    let h =
-      just p.0 (omega (count, p.5, ap length p.4, length-append p.0 p.1, enough vs p.1 p.3)) in
-    let same : length ws ≡ suc (length p.1) = rw (← p.4, h.1) refl in
-    let tail = flat-at vs p.1 i f p.3 (omega (count, same)) has in
-    (tail.0, tail.1, rw (← p.4, h.1) tail.2)
+flat-at no_values ws index f e has = absurd (cc has)
+flat-at (next_value first rest) ws zero f e has =
+    let parts = uncons first rest ws e in
+    let same : first ≡ f = cc has in
+    (parts.0, scalar-word f parts.0 (rw (← same) parts.2), ap (λ x. get_elem? x zero) (sym parts.4))
+flat-at (next_value first rest) ws (suc i) f e has =
+    let parts = uncons first rest ws e in
+    let later = flat-at rest parts.1 i f parts.3 has in
+    (later.0, later.1, ap (λ x. get_elem? x (suc i)) (sym parts.4) ∙ later.2)
+
+-- The words of a struct of two or no fields are those of its fields.
+pub base-flat : (ty : _) (own : ℕ) (fields : Values) → base (aggregate ty own fields) ≡ flat fields
+base-flat ty own no_values = refl
+base-flat ty own (next_value v no_values) =
+    elim (scalar v)
+      as (λ x. pick x (aggregate ty own (next_value v no_values)) ≡ bind x λ n. some [ n ]) [
+        | none ↦ refl
+        | some _ ↦ refl
+      ]
+base-flat ty own (next_value v (next_value w vs)) = refl
 
 pub struct-words : (ty : _) (own : ℕ) (fields : Values) (ws : List ℕ)
+    → length ws < 3
     → words (aggregate ty own fields) ≡ some ws
-    → length ws ≡ 2
-    → (flat fields ≡ some ws) × (length ws ≡ length (from_values fields))
-struct-words ty own no_values ws e size = absurd (cc e)
-struct-words ty own (next_value first no_values) ws e size = absurd (cc e)
-struct-words ty own (next_value first (next_value second rest)) ws e size =
-    let fields = next_value first (next_value second rest) in
-    let same : flat fields ≡ some ws = grind in (same, omega (size, enough fields ws same))
+    → flat fields ≡ some ws
+struct-words ty own fields ws small e =
+    sym (base-flat ty own fields) ∙ short (aggregate ty own fields) ws small e
+
+-- A value that is held in one word is a scalar.
+plain-word : (v : Value) (n : ℕ) → word v ≡ some n → scalar v ≡ some n
+plain-word v n is = let found = short v [ n ] omega (word-words v n is) in grind only found
+
+pub quiet : (v : Value) (n : ℕ) → word v ≡ some n → has_nan v ≡ false
+quiet v n is = no-nan v n (plain-word v n is)
+
+flat-quiet : (fields : Values) (ns : List ℕ) → flat fields ≡ some ns → have_nan fields ≡ false
+flat-quiet no_values _ _ = refl
+flat-quiet (next_value v vs) ns e =
+    let split = uncons v vs ns e in rw (no-nan v _ split.2, flat-quiet vs _ split.3) refl
+
+base-quiet : (v : Value) (ws : List ℕ) → base v ≡ some ws → has_nan v ≡ false
+base-quiet (aggregate ty i fields) ws e = flat-quiet fields ws (sym (base-flat ty i fields) ∙ e)
+base-quiet _ _ e = grind
+
+fields-quiet :
+    (fields : Values) (ns : List ℕ) → fields-of fields ≡ some ns → have_nan fields ≡ false
+fields-quiet no_values _ _ = refl
+fields-quiet (next_value (aggregate ty i inner) vs) ns e =
+    let x = bind_found (expand (base (aggregate ty i inner)) (fields-of inner)) _ e in
+    let xs = bind_found (fields-of vs) _ x.2 in
+    rw (first (base (aggregate ty i inner)) refl x.1 (fields-quiet inner), fields-quiet vs _ xs.1)
+      refl
+  where
+    first : (o : Option (List ℕ))
+        → base (aggregate ty i inner) ≡ o
+        → {ws : List ℕ} → expand o (fields-of inner) ≡ some ws
+        → ((xs : List ℕ) → fields-of inner ≡ some xs → have_nan inner ≡ false)
+        → have_nan inner ≡ false
+    first none _ is ih = ih _ (bind_found (fields-of inner) _ is).1
+    first (some ws) b _ _ = base-quiet (aggregate ty i inner) ws b
+fields-quiet (next_value v vs) ns e =
+    let x = bind_found (base v) (λ xs. bind (fields-of vs) λ ys. some (xs ++ ys)) e in
+    let xs = bind_found (fields-of vs) (λ ys. some (x.0 ++ ys)) x.2 in
+    rw (base-quiet v _ x.1, fields-quiet vs _ xs.1) refl
+
+pub words-quiet : (v : Value) (ws : List ℕ) → words v ≡ some ws → has_nan v ≡ false
+words-quiet v ws e = go (base v) refl e
+  where
+    long : (x : Value) → nested x ≡ some ws → has_nan x ≡ false
+    long (aggregate _ _ vs) is = fields-quiet vs _ (bind_found (fields-of vs) _ is).1
+    long _ is = grind
+
+    go : (ns : Option (List ℕ)) → base v ≡ ns → prefer ns v ≡ some ws → has_nan v ≡ false
+    go none _ is = long v is
+    go (some xs) b _ = base-quiet v xs b
+
+pub flat-cons : (v : Value) (vs : Values) (n : ℕ) (ns : List ℕ)
+    → word v ≡ some n
+    → flat vs ≡ some ns
+    → flat (next_value v vs) ≡ some (n ∷ ns)
+flat-cons v vs n ns first rest =
+    ap (λ x. bind x λ i. bind (flat vs) λ js. some (i ∷ js)) (plain-word v n first)
+    ∙ ap (λ x. bind x λ js. some (n ∷ js)) rest
+
+flat-fields : (fields : Values) (ws : List ℕ) → flat fields ≡ some ws → fields-of fields ≡ some ws
+flat-fields no_values _ e = e
+flat-fields (next_value v vs) ws e =
+    let parts = uncons v vs ws e in
+    fields-cons v vs [ parts.0 ] parts.1 (word-words v _ (scalar-word v _ parts.2))
+      (flat-fields vs parts.1 parts.3)
+    ∙ ap some parts.4
+
+pub words-fields : (ty : _) (variant : ℕ) (fields : Values) (ws : List ℕ)
+    → words (aggregate ty variant fields) ≡ some ws
+    → fields-of fields ≡ some ws
+words-fields ty variant fields ws given = go (base (aggregate ty variant fields)) refl given
+  where
+    go : (b : Option (List ℕ))
+        → base (aggregate ty variant fields) ≡ b
+        → prefer b (aggregate ty variant fields) ≡ some ws
+        → fields-of fields ≡ some ws
+    go none e h = let r = bind_found (fields-of fields) _ h in grind (r.1, r.2)
+    go (some xs) e h = flat-fields fields ws (sym (base-flat ty variant fields) ∙ e ∙ h)
+
+pub aggregate-words : (ty : _) (fields : Values) (ws : List ℕ)
+    → 2 < length ws
+    → fields-of fields ≡ some ws
+    → words (aggregate ty 0 fields) ≡ some ws
+aggregate-words ty fields ws wide e = go (base (aggregate ty 0 fields)) refl
+  where
+    agrees :
+        (vs : Values) (xs : List ℕ) → base (aggregate ty 0 vs) ≡ some xs → fields-of vs ≡ some xs
+    agrees vs xs eq = flat-fields vs xs (sym (base-flat ty 0 vs) ∙ eq)
+
+    go : (x : Option (List ℕ))
+        → base (aggregate ty 0 fields) ≡ x
+        → words (aggregate ty 0 fields) ≡ some ws
+    go none eq = let large : ltb 2 (length ws) ≡ true = grind only wide in rw (eq, e, large) refl
+    go (some xs) eq = base-words (aggregate ty 0 fields) xs eq ∙ sym (agrees fields xs eq) ∙ e

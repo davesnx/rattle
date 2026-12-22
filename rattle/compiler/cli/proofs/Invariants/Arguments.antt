@@ -7,4 +7,4 @@ from Prim.Native.Nat use ◌-◌
 use Rattle.cli.crate.given {𝓁} as goal
 
 abbrev pub arguments-impl-Arguments-a-parse : goal.arguments-impl-Arguments-a-parse-given {0}
-arguments-impl-Arguments-a-parse = record { loop-words = λ now. Unit }
+arguments-impl-Arguments-a-parse = record { loop-words = λ now. Unit; loop-export = λ now. Unit }

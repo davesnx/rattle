@@ -1,444 +1,468 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim use tt
+use Prim.Native.Nat
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleDenotation.Context use Action, Context, concrete
-from RattleDenotation.Expressions use offset_by
-from RattleLanguage.Bytes use Bytes, digits, from_offset, overwrite, range, read_digits
-from RattleLanguage.Layout use arrange, if_small, layout_of, layout_within, shape_by, shape_of
-from RattleLanguage.Layout.Scalars use Layout, bool_layout, int_layout, pointer_layout
-from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, encode_fields
-from RattleLanguage.Options use bind, traverse
-from RattleLanguage.Syntax use
-    Ty, TypeDefinition, TypeId, copy, default_repr, deref, field_of, generic, non_null, u32, u8
+from RattleDenotation.Context use Context
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, Range, digits, overwrite, range
+from RattleLanguage.Layout use
+    arrange, composite_layout, extent_of, if_small, layout_within, shape_by, shape_from
+from RattleLanguage.Layout.Rules use Arrangement, Extent, arrangement_of
+from RattleLanguage.Layout.Scalars use
+    Layout, bool_layout, int_layout, no_niche, pointer_layout, restricted
+from RattleLanguage.Layout.Shapes use Field, aggregate_layout, encode_fields
+from RattleLanguage.Options use bind, pair_up, traverse, ◌>>=◌
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Repr, TypeDefinition, bool, int, non_null, u32
 from RattleLanguage.Target use wasm_js
 from RattleLanguage.Types use
-    Concrete, GenericArgs, instance_of, next_arg, no_args, scalar, variants_of
+    Concrete, GenericArgs, compare_numbers, instance_of, same_type, scalar, variants_of
 from RattleLanguage.Value use
-    Pointer, Provenance, Value, Values, aggregate, byte, next_value, no_values, ptr
+    Provenance, Value, Values, aggregate, byte, int as integer, next_value, no_provenance,
+    no_values, ptr, uninit
 from RattleWasm.Machine use bytes-of
-from RattleWasmOutput.Operators use Aimed, Storage, layout-storage
+from RattleWasmOutput.Operators use Aimed
 from RattleWasmOutput.Rules use
-    Encoded, FieldAt, FlagField, RecordLayout, WordField, digit-length, packed, total
-from RattleWasmOutput.Words use flat, uncons, word, word-words, words
-from native.List use elements, get_elem?, get_elem?-eq-get_or, length, lengths
-from std.Bool use false, true
-from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+    Covers, arrange as order, arrange-cons, digit-length, packed-bytes, total
+from RattleWasmOutput.Words use fields-of, fields-step, words, words-fields
+from native.List use elements, get_elem?, get_elem?-eq-get_or, length, length-append, lengths
+from native.Nat use zero-div
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-packed-size : (ns ws : List ℕ) → length ws ≡ length ns → length (packed ns ws) ≡ total ns
-packed-size [] [] same = refl
-packed-size (n ∷ ns) (w ∷ ws) same = omega (lengths, digit-length n w, packed-size ns ws omega)
-packed-size _ _ same = absurd omega
+abbrev pub Encoder : Type 0
+Encoder = Value → Option Bytes
 
-packed-append : (ns ws ms xs : List ℕ)
-    → length ws ≡ length ns
-    → packed (ns ++ ms) (ws ++ xs) ≡ packed ns ws ++ packed ms xs
-packed-append [] [] ms xs same = refl
-packed-append (n ∷ ns) (w ∷ ws) ms xs same =
-    rw (packed-append ns ws ms xs omega)
-      (sym (append_assoc (bytes-of n w) (packed ns ws) (packed ms xs)))
-packed-append _ _ ms xs same = absurd omega
-
-number : (size n : ℕ) (pr : Provenance) → Encoded [ size ] [ n ] size (digits n pr)
-number zero n pr i b p lt has = absurd omega
-number (suc size) n pr zero b p lt has = grind has
-number (suc size) n pr (suc i) b p lt has = number size (n / 256) pr i b p omega has
-
-abbrev Matches : Layout → List ℕ → Type 0
-Matches layout ns =
-    (nan : ℕ) (v : Value) (ws : List ℕ) (bytes : Bytes)
+abbrev pub WritesAs : Bool → Encoder → List ℕ → ℕ → Type 0
+WritesAs rev encode sizes size =
+    (v : Value) (ws : List ℕ) (b : Bytes)
     → words v ≡ some ws
-    → layout.encode nan v ≡ some bytes
-    → (length ws ≡ length ns) × Encoded ns ws layout.size bytes
+    → encode v ≡ some b
+    → (length ws ≡ length sizes) × Covers size b (packed-bytes sizes (order rev ws))
 
-pointer : Matches (pointer_layout wasm_js 1) [ 4 ]
-pointer nan (ptr p) ws bytes is encoded =
-    let same : ws ≡ [ p.address ] = grind is in
-    let eq : bytes ≡ digits p.address p.provenance = grind encoded in
-    rw (same, eq) (refl, number 4 p.address p.provenance)
-pointer nan _ ws bytes is encoded = absurd grind
+abbrev Writes : Encoder → List ℕ → ℕ → Type 0
+Writes = WritesAs false
 
-size-word : Matches (int_layout wasm_js u32) [ 4 ]
-size-word nan (Value.int u32 (RattleIntegers.Integer.pos n)) ws bytes is encoded =
-    let same : ws ≡ [ n ] = grind is in
-    let eq : bytes ≡ digits n RattleLanguage.Value.no_provenance = grind (encoded, is) in
-    rw (same, eq) (refl, number 4 n _)
-size-word nan _ ws bytes is encoded = absurd grind
+digit : (n x : ℕ) (p : Provenance) → Covers n (digits x p) (bytes-of n x)
+digit zero x p = (omega, λ i v q lt h. absurd omega)
+digit (suc n) x p = let next = digit n (x / 256) p in (omega next.0, go next)
+  where
+    go :
+        Covers n (digits (x / 256) p) (bytes-of n (x / 256))
+        → (i v : ℕ) (q : Provenance) → i < suc n
+        → digits x p i ≡ byte v q
+        → get_elem? (bytes-of (suc n) x) i ≡ some v
+    go next zero v q lt h = grind h
+    go next (suc i) v q lt h = next.1 i v q omega h
 
-flag : Matches (bool_layout wasm_js) [ 1 ]
-flag nan (Value.bool false) ws bytes is encoded =
-    let same : ws ≡ [ 0 ] = cc is in
-    let eq : bytes ≡ digits 0 RattleLanguage.Value.no_provenance = cc encoded in
-    rw (same, eq) (refl, number 1 0 _)
-flag nan (Value.bool true) ws bytes is encoded =
-    let same : ws ≡ [ 1 ] = cc is in
-    let eq : bytes ≡ digits 1 RattleLanguage.Value.no_provenance = cc encoded in
-    rw (same, eq) (refl, number 1 1 _)
-flag nan _ ws bytes is encoded = absurd grind
+pub address : Writes ((pointer_layout wasm_js 1).encode 0) [ 4 ] 4
+address (ptr p) ws b w e =
+    let a : ws ≡ [ p.address ] = grind w in
+    let h : digits p.address p.provenance ≡ b = grind e in
+    rw (a, ← h) (refl, digit 4 p.address p.provenance)
+address _ ws b w e = absurd (cc e)
 
-abbrev Fields : ℕ → List Field → List ℕ → Type 0
-Fields start fields ns =
-    (nan : ℕ) (vs : Values) (ws : List ℕ) (bytes : Bytes)
-    → flat vs ≡ some ws
-    → encode_fields nan fields vs ≡ some bytes
-    → (length ws ≡ length ns)
-      × ((i v : ℕ) (p : Provenance)
-          → start ≤ i
-          → bytes i ≡ byte v p
-          → get_elem? (packed ns ws) (i - start) ≡ some v)
+pub number : Writes ((int_layout wasm_js u32).encode 0) [ 4 ] 4
+number (integer u32 (pos x)) ws b w e =
+    let a : ws ≡ [ x ] = grind w in
+    let h : digits x no_provenance ≡ b = grind e in rw (a, ← h) (refl, digit 4 x no_provenance)
+number (integer _ _) ws b w e = absurd (grind e)
+number _ ws b w e = absurd (cc e)
 
-end : {start : ℕ} → Fields start [] []
-end nan no_values ws bytes is encoded = (cc is, λ i v p le at. absurd (cc (at, encoded)))
-end nan (next_value _ _) ws bytes is encoded = absurd (cc encoded)
+pub flag : Writes ((bool_layout wasm_js).encode 0) [ 1 ] 1
+flag (Value.bool false) ws b w e = grind (w, e, digit 1 0 no_provenance)
+flag (Value.bool true) ws b w e = grind (w, e, digit 1 1 no_provenance)
+flag _ ws b w e = absurd (cc e)
 
-field : {start : ℕ} {layout : Layout} {rest : List Field} {ns ms : List ℕ}
-    → Matches layout ns
-    → total ns ≡ layout.size
-    → Fields (start + layout.size) rest ms
-    → Fields start (record { offset = start; layout = layout } ∷ rest) (ns ++ ms)
-field head size tail nan no_values ws bytes is encoded = absurd (cc encoded)
-field {start} {layout} {rest} {ns} {ms} head size tail nan (next_value v vs) ws bytes is encoded =
-    let split = uncons v vs ws is in
-    let test : bind (layout.encode (nan / 256 ^ start) v) (λ a.
-      bind (encode_fields nan rest vs) λ b. some (overwrite (range start layout.size) a b))
-        ≡ some bytes =
-      encoded in
-    let a : (x : Bytes) × (layout.encode (nan / 256 ^ start) v ≡ some x) = grind test in
-    let b : (x : Bytes) × (encode_fields nan rest vs ≡ some x) = grind (test, a.1) in
-    let same : bytes ≡ overwrite (range start layout.size) a.0 b.0 = grind (test, a.1, b.1) in
-    let left = head (nan / 256 ^ start) v split.0 a.0 split.2 a.1 in
-    let right = tail nan vs split.1 b.0 split.3 b.1 in
-    let first = packed ns split.0 in
-    let last = packed ms split.1 in
-    let n = packed-size ns split.0 left.0 ∙ size in
-    (omega (lengths, left.0, right.0, ap length split.4),
-      λ i x p le has.
-        let eq = rw same at has in
-        let early : i < start + layout.size → get_elem? (first ++ last) (i - start) ≡ some x = λ lt.
-          let h = left.1 (i - start) x p omega (grind (eq, le, lt)) in
-          grind (le, lt, n, h, lengths, elements, get_elem?-eq-get_or first 0,
-            get_elem?-eq-get_or (first ++ last) 0) in
-        let late : start + layout.size ≤ i → get_elem? (first ++ last) (i - start) ≡ some x = λ ge.
-          let h = right.1 i x p ge (grind (eq, ge)) in
-          grind (ge, n, h, lengths, elements, get_elem?-eq-get_or last 0,
-            get_elem?-eq-get_or (first ++ last) 0) in
-        rw (← split.4, packed-append ns split.0 ms split.1 left.0) (grind (early, late)))
+packed : (sizes xs ys rest : List ℕ)
+    → length xs ≡ length sizes
+    → (length (packed-bytes sizes xs) ≡ total sizes)
+      × (packed-bytes (sizes ++ rest) (xs ++ ys) ≡ packed-bytes sizes xs ++ packed-bytes rest ys)
+packed [] [] ys rest size = (refl, refl)
+packed [] (_ ∷ _) ys rest size = absurd omega
+packed (_ ∷ _) [] ys rest size = absurd omega
+packed (n ∷ ns) (x ∷ xs) ys rest size =
+    let more = packed ns xs ys rest omega in
+    (rw (length-append (bytes-of n x) _, digit-length n x, more.0) refl,
+      rw more.1 (sym (append_assoc (bytes-of n x) (packed-bytes ns xs) (packed-bytes rest ys))))
 
-abbrev plain : ℕ → List Field → Shape
-plain n fields = record {
-  size = n;
-  align = 4;
-  inhabited = true;
-  variants = [ fields ];
-  tag = range 0 0;
-  tags = [ none ];
-  untagged = some 0;
-  niche =
-      RattleLanguage.Layout.Rules.best_niche n
-        (std.List.map RattleLanguage.Layout.Shapes.field_niche fields);
-}
+abbrev From : ℕ → Bytes → List ℕ → Type 0
+From off b raw =
+    (i v : ℕ) (p : Provenance) → off ≤ i → b i ≡ byte v p → get_elem? raw (i - off) ≡ some v
 
-record-fields : {own : Concrete} {size : ℕ} {fields : List Field} {ns : List ℕ}
-    → Fields 0 fields ns
-    → Matches (aggregate_layout wasm_js own (plain size fields)) ns
-record-fields {own} {size} {fields} {ns} fits nan (aggregate t zero values) ws bytes is encoded =
-    let yes : encode_fields nan fields values ≡ some bytes = grind encoded in
-    let checked = fits nan values ws bytes (grind is) yes in
-    (checked.0,
-      λ i v p lt has. let zeroed : i - 0 ≡ i = omega in rw zeroed at (checked.1 i v p omega has))
-record-fields fits nan (aggregate t (suc k) _) ws bytes is encoded = absurd grind
-record-fields fits nan _ ws bytes is encoded = absurd grind
+combined : (off size : ℕ) (x y : Bytes) (raw rest : List ℕ)
+    → length raw ≡ size
+    → Covers size x raw
+    → From (off + size) y rest
+    → From off (overwrite (range off size) x y) (raw ++ rest)
+combined off size x y raw rest exact head tail i v p lo wrote =
+    let same : i - (off + size) ≡ i - off - length raw = omega exact in
+    grind (exact, head.1 (i - off) v p, tail i v p, lo, wrote, same, elements, lengths,
+      get_elem?-eq-get_or raw 0, get_elem?-eq-get_or rest 0, get_elem?-eq-get_or (raw ++ rest) 0)
 
-abbrev at-offset : ℕ → Layout → Field
-at-offset offset layout = record { offset = offset; layout = layout }
+pub data Fields : ℕ → List Field → Bool → List ℕ → Type 0 where
+  empty : {off : ℕ} → Fields off [] false []
+  field : {rev : Bool} {off : ℕ} {layout : Layout} {sizes rest : List ℕ} {fields : List Field}
+      → total sizes ≡ layout.size
+      → Writes (layout.encode (0 / 256 ^ off)) sizes layout.size
+      → Fields (off + layout.size) fields rev rest
+      → Fields off (record { offset = off; layout = layout } ∷ fields) rev (sizes ++ rest)
+  reverse : {off : ℕ} {low high : Layout}
+      → low.size ≡ 4
+      → high.size ≡ 1
+      → Writes (high.encode (0 / 256 ^ (off + 4))) [ 1 ] 1
+      → Writes (low.encode (0 / 256 ^ off)) [ 4 ] 4
+      → Fields off
+          [ record { offset = off + 4; layout = high }, record { offset = off; layout = low } ]
+          true
+          [ 4, 1 ]
 
-abbrev pub slice : Concrete → Layout
-slice t =
-    aggregate_layout wasm_js t
-      (plain 8 [ at-offset 0 (pointer_layout wasm_js 1), at-offset 4 (int_layout wasm_js u32) ])
+room : {rev : Bool} {off : ℕ} {fs : List Field} {sizes : List ℕ}
+    → Fields off fs rev sizes
+    → rev ≡ true
+    → 2 ≤ length sizes
+room empty e = absurd (cc e)
+room (reverse _ _ _ _) e = omega
+room (field {sizes = sizes} {rest = rest} _ _ more) e =
+    omega (room more e, length-append sizes rest)
 
-slice-matches : {t : Concrete} → Matches (slice t) [ 4, 4 ]
-slice-matches {t} = record-fields {own = t} {size = 8} {ns = [ 4, 4 ]} (
-    field {layout = pointer_layout wasm_js 1} {rest = [ at-offset 4 (int_layout wasm_js u32) ]}
-      {ns = [ 4 ]} {ms = [ 4 ]} pointer refl
-      (field {layout = int_layout wasm_js u32} {rest = []} {ns = [ 4 ]} {ms = []} size-word refl
-        end))
+front : (rev : Bool) (xs ys : List ℕ)
+    → (rev ≡ true → 2 ≤ length ys)
+    → order rev (xs ++ ys) ≡ xs ++ order rev ys
+front rev [] ys h = refl
+front rev (x ∷ xs) ys h =
+    rw (arrange-cons rev x (xs ++ ys) λ e. omega (h e, length-append xs ys), front rev xs ys h) refl
 
-pub read-size : WordField (int_layout wasm_js u32) 1
-read-size = (omega,
-    λ bytes v eq.
-      let n : (x : ℕ) × (read_digits 4 bytes ≡ some x) = grind eq in
-      ([ n.0 ], λ small. grind (eq, small.0, n.1), refl, (n.1, tt)))
+swapped : (off : ℕ) (x y : Bytes) (raw last : List ℕ)
+    → length raw ≡ 4
+    → Covers 4 y raw
+    → Covers 1 x last
+    → From off
+        (overwrite (range (off + 4) 1) x (overwrite (range off 4) y λ _. uninit))
+        (raw ++ last)
+swapped off x y raw last exact a b i v p lo wrote = grind (exact, a.1 (i - off) v p,
+    b.1 (i - (off + 4)) v p, lo, wrote, elements, lengths, get_elem?-eq-get_or raw 0,
+    get_elem?-eq-get_or last 0, get_elem?-eq-get_or (raw ++ last) 0)
 
-pub read-address : WordField (pointer_layout wasm_js 1) 1
-read-address = (omega,
-    λ bytes v eq.
-      let n : (x : ℕ) × (read_digits 4 bytes ≡ some x) = grind eq in
-      ([ n.0 ], λ small. grind (eq, small.0, n.1), refl, (n.1, tt)))
+encoded : {rev : Bool} {off : ℕ} {fields : List Field} {sizes : List ℕ}
+    → Fields off fields rev sizes
+    → (vs : Values) (ws : List ℕ) (bytes : Bytes) → fields-of vs ≡ some ws
+    → encode_fields 0 fields vs ≡ some bytes
+    → (length ws ≡ length sizes) × From off bytes (packed-bytes sizes (order rev ws))
+encoded empty no_values ws b w e = (grind w, λ i v p lo h. absurd (grind (e, h)))
+encoded empty (next_value _ _) ws b w e = absurd (cc e)
+encoded (field _ _ _) no_values ws b w e = absurd (cc e)
+encoded
+      (field {rev = rev} {off = off} {layout = layout} {sizes = sizes} {rest = rest}
+        {fields = fields} exact head tail)
+      (next_value v vs) ws b w e =
+    let xs = bind_found _ _ (sym (fields-step v _) ∙ w) in
+    let ys = bind_found _ _ xs.2 in
+    let first = bind_found _ _ e in
+    let later = bind_found _ _ first.2 in
+    let a = head v xs.0 first.0 xs.1 first.1 in
+    let d = encoded tail vs ys.0 later.0 ys.1 later.1 in
+    let both = packed sizes xs.0 (order rev ys.0) rest a.0 in
+    let words : xs.0 ++ ys.0 ≡ ws = grind only ys.2 in
+    let bytes : overwrite (range off layout.size) first.0 later.0 ≡ b = grind only later.2 in
+    (rw (← words, length-append, length-append, a.0, d.0) refl,
+      rw (← words, ← bytes, front rev xs.0 ys.0 λ e. omega (room tail e, d.0), both.1)
+        (combined off layout.size first.0 later.0 _ _ (both.0 ∙ exact) a.1 d.1))
+encoded (reverse _ _ _ _) no_values ws b w e = absurd (cc e)
+encoded (reverse _ _ _ _) (next_value _ no_values) ws b w e = absurd (grind e)
+encoded (reverse _ _ _ _) (next_value _ (next_value _ (next_value _ _))) ws b w e = absurd (grind e)
+encoded (reverse {off = off} s t high low) (next_value x (next_value y no_values)) ws b w e =
+    let xs = bind_found _ _ (sym (fields-step x _) ∙ w) in
+    let ys = bind_found _ _ xs.2 in
+    let z = bind_found _ _ (sym (fields-step y _) ∙ ys.1) in
+    let first = bind_found _ _ e in
+    let second = bind_found _ _ first.2 in
+    let last = bind_found _ _ second.1 in
+    let h = high x xs.0 first.0 xs.1 first.1 in
+    let l = low y z.0 last.0 z.1 last.1 in
+    let eq : ws ≡ xs.0 ++ z.0 = grind (ys.2, z.2, lengths) in
+    let all : b ≡ overwrite (range (off + 4) 1) first.0
+          (overwrite (range off 4) last.0 λ _. uninit) =
+      grind (s, t, second.2, last.2) in
+    rw (eq, all) (go first.0 last.0 xs.0 z.0 h.0 l.0 h.1 l.1)
+  where
+    go : (f l : Bytes) (xs ys : List ℕ)
+        → length xs ≡ 1
+        → length ys ≡ 1
+        → Covers 1 f (packed-bytes [ 1 ] xs)
+        → Covers 4 l (packed-bytes [ 4 ] ys)
+        → (length (xs ++ ys) ≡ 2)
+          × From off
+              (overwrite (range (off + 4) 1) f (overwrite (range off 4) l λ _. uninit))
+              (packed-bytes [ 4, 1 ] (order true (xs ++ ys)))
+    go f l [ X ] [ Y ] _ _ a b = (refl, swapped off f l (bytes-of 4 Y) (bytes-of 1 X) refl b a)
+    go f g _ _ h l _ _ = absurd (grind (h, l))
 
-single : (l : Layout) (bytes : Bytes) (v : Value)
-    → WordField l 1
-    → l.decode bytes ≡ some v
-    → (x : ℕ) × (x < 2 ^ 32 → words v ≡ some [ x ]) × (read_digits 4 bytes ≡ some x)
-single l bytes v proof eq =
-    let res = proof.1 bytes v eq in
-    let one : (xs : List ℕ) → length xs ≡ 1 → (x : ℕ) × (xs ≡ [ x ]) = elim [
-      | [] ↦ λ n. absurd omega
-      | [ x ] ↦ λ n. (x, refl)
-      | x ∷ y ∷ ys ↦ λ n. absurd omega
-    ] in
-    let a = one res.0 res.2 in
-    let holds = rw a.1 at res.1 in
-    let digits = rw a.1 at res.3 in (a.0, λ small. holds (small, tt), digits.0)
+abbrev pub structure : Concrete → List Field → Encoder
+structure own fields =
+    (aggregate_layout wasm_js own record {
+      size = 0;
+      align = 1;
+      inhabited = true;
+      variants = [ fields ];
+      tag = range 0 0;
+      tags = [ none ];
+      untagged = some 0;
+      niche = no_niche;
+    }).encode
+      0
 
-pub read-slice : {t : Concrete} → WordField (slice t) 2
-read-slice {t} = (omega,
-    λ bytes v eq.
-      let pair : Option Value → Option Value → Option Value = λ a b.
-        bind
-          (bind a
-            λ x. bind (bind b λ y. some (next_value y no_values)) λ ys. some (next_value x ys))
-          λ vs. some (aggregate t 0 vs) in
-      let h : pair ((pointer_layout wasm_js 1).decode bytes)
-            ((int_layout wasm_js u32).decode (from_offset 4 bytes))
-          ≡ some v =
-        eq in
-      let split : (a b : Option Value)
-          → pair a b ≡ some v
-          → (x y : Value) × (a ≡ some x)
-            × (b ≡ some y)
-            × (v ≡ aggregate t 0 (next_value x (next_value y no_values))) =
-        λ a b e. grind only e in
-      let out = split _ _ h in
-      let p = single (pointer_layout wasm_js 1) bytes out.0 read-address out.2 in
-      let n = single (int_layout wasm_js u32) (from_offset 4 bytes) out.1 read-size out.3 in
-      ([ p.0, n.0 ], λ small. rw (out.4, p.1 small.0, n.1 small.1.0) refl, refl, (p.2, (n.2, tt))))
+order-length : (rev : Bool) (ws : List ℕ) → length (order rev ws) ≡ length ws
+order-length false _ = refl
+order-length true [] = refl
+order-length true [ _ ] = refl
+order-length true [ _, _ ] = refl
+order-length true (x ∷ y ∷ z ∷ rest) = ap suc (order-length true (y ∷ z ∷ rest))
 
-pub write-size : (v : Value) (x : ℕ) (bytes : Bytes)
-    → word v ≡ some x
-    → (int_layout wasm_js u32).encode 0 v ≡ some bytes
-    → Encoded [ 4 ] [ x ] 4 bytes
-write-size v x bytes is enc = (size-word 0 v [ x ] bytes (word-words v x is) enc).1
+pub writes : {rev : Bool} {fields : List Field} {sizes : List ℕ} {size : ℕ} (own : Concrete)
+    → total sizes ≤ size
+    → Fields 0 fields rev sizes
+    → WritesAs rev (structure own fields) sizes size
+writes {rev = rev} {fields = fields} {sizes = sizes} own fits typed (aggregate ty zero vs) ws b w
+      e =
+    let bytes : encode_fields 0 fields vs ≡ some b = go (encode_fields 0 fields vs) e in
+    let ok = encoded typed vs ws b (words-fields ty 0 vs ws w) bytes in
+    (ok.0, (omega (fits, (packed sizes (order rev ws) [] [] (order-length rev ws ∙ ok.0)).0),
+      λ i v p h is.
+        let eq : i - 0 ≡ i = omega in
+        subst (λ j. get_elem? (packed-bytes sizes (order rev ws)) j ≡ some v) eq
+          (ok.1 i v p omega is)))
+  where
+    go : (bytes : Option Bytes)
+        → cond (same_type ty own) (bind bytes λ x. some x) none ≡ some b
+        → bytes ≡ some b
+    go none is = absurd (grind is)
+    go (some _) is = grind is
+writes own fits typed (aggregate _ (suc _) _) ws b w e = absurd (grind e)
+writes own fits typed _ ws b w e = absurd (cc e)
 
-pub write-flag : (v : Value) (x : ℕ) (bytes : Bytes)
-    → word v ≡ some x
-    → (bool_layout wasm_js).encode 0 v ≡ some bytes
-    → Encoded [ 1 ] [ x ] 1 bytes
-write-flag v x bytes is enc = (flag 0 v [ x ] bytes (word-words v x is) enc).1
+abbrev part : ℕ → Layout → Field
+part offset layout = record { offset = offset; layout = layout }
 
-abbrev bits-shape : Concrete → Shape
-bits-shape s = plain 16 [ at-offset 0 (slice s), at-offset 8 (int_layout wasm_js u32),
-    at-offset 12 (bool_layout wasm_js) ]
+abbrev FieldsFor : Bool → (ctx : Context) (depth : ℕ) → Type 0
+FieldsFor rev ctx depth =
+    (ty : Concrete) (l : Layout)
+    → layout_within ctx.declarations depth ty ≡ some l
+    → Option ((sizes : List ℕ) × (total sizes ≤ l.size) × WritesAs rev (l.encode 0) sizes l.size)
 
-abbrev bits : Concrete → Concrete → Layout
-bits t s = aggregate_layout wasm_js t (bits-shape s)
+abbrev proof : {A : Type 0} (o : Option A) → Option ((x : A) × (o ≡ some x))
+proof none = none
+proof (some x) = some (x, refl)
 
-abbrev window : Concrete → Concrete → Layout
-window t s =
-    aggregate_layout wasm_js t
-      (plain 12 [ at-offset 0 (slice s), at-offset 8 (int_layout wasm_js u32) ])
+abbrev pub agree : (x y : ℕ) → Option (x ≡ y)
+agree x y = elim (compare_numbers x y) [ yes p ↦ some p | no _ ↦ none ]
 
-bits-match : {t s : Concrete} → Matches (bits t s) [ 4, 4, 4, 1 ]
-bits-match {t} {s} = record-fields {own = t} {size = 16} {ns = [ 4, 4, 4, 1 ]} (
-    field {layout = slice s}
-      {rest = [ at-offset 8 (int_layout wasm_js u32), at-offset 12 (bool_layout wasm_js) ]}
-      {ns = [ 4, 4 ]} {ms = [ 4, 1 ]} (slice-matches {t = s}) refl
-      (field {layout = int_layout wasm_js u32} {rest = [ at-offset 12 (bool_layout wasm_js) ]}
-        {ns = [ 4 ]} {ms = [ 1 ]} size-word refl
-        (field {layout = bool_layout wasm_js} {rest = []} {ns = [ 1 ]} {ms = []} flag refl end)))
+abbrev one-size : (xs : List ℕ) (n : ℕ) → Option (xs ≡ [ n ])
+one-size [ x ] n = do eq ← agree x n; some (rw eq refl)
+one-size _ _ = none
 
-window-match : {t s : Concrete} → Matches (window t s) [ 4, 4, 4 ]
-window-match {t} {s} = record-fields {own = t} {size = 12} {ns = [ 4, 4, 4 ]} (
-    field {layout = slice s} {rest = [ at-offset 8 (int_layout wasm_js u32) ]} {ns = [ 4, 4 ]}
-      {ms = [ 4 ]} (slice-matches {t = s}) refl
-      (field {layout = int_layout wasm_js u32} {rest = []} {ns = [ 4 ]} {ms = []} size-word refl
-        end))
+abbrev check-fields : {ctx : Context} {depth : ℕ}
+    → FieldsFor false ctx depth
+    → (rev : Bool) (off : ℕ) (types : List Concrete) (offsets : List ℕ) (layouts : List Layout)
+    → traverse (layout_within ctx.declarations depth) types ≡ some layouts
+    → Option ((widths : List ℕ) × Fields off (pair_up part offsets layouts) rev widths)
+check-fields use-field false off [] [] [] has = some ([], empty)
+check-fields {ctx = ctx} {depth = depth} use-field true off [ scalar bool, scalar (int u32) ]
+      [ o, k ] [ first, last ] has =
+    do
+      let fetch = layout_within ctx.declarations depth
+      let a =
+          bind_found (fetch (scalar bool))
+            (λ x. bind (traverse fetch [ scalar (int u32) ]) λ xs. some (x ∷ xs)) has
+      let b = bind_found (traverse fetch [ scalar (int u32) ]) (λ xs. some (a.0 ∷ xs)) a.2
+      let c = bind_found (fetch (scalar (int u32))) (λ y. some [ y ]) b.1
+      hi ← use-field (scalar bool) first (grind only (a.1, b.2))
+      lo ← use-field (scalar (int u32)) last (grind only (b.2, c.1, c.2))
+      x ← agree o (off + 4)
+      y ← agree k off
+      small ← agree first.size 1
+      big ← agree last.size 4
+      h ← one-size hi.0 1
+      l ← one-size lo.0 4
+      some ([ 4, 1 ],
+          rw (x, y)
+            (reverse big small (rw (zero-div (256 ^ (off + 4))) (rw (h, small) at hi.2))
+              (rw (zero-div (256 ^ off)) (rw (l, big) at lo.2))))
+check-fields {ctx = ctx} {depth = depth} use-field rev off (ty ∷ types) (posn ∷ offsets)
+      (l ∷ layouts) has =
+    do
+      let fetch = layout_within ctx.declarations depth
+      let a = bind_found (fetch ty) (λ x. bind (traverse fetch types) λ xs. some (x ∷ xs)) has
+      let b = bind_found (traverse fetch types) (λ xs. some (a.0 ∷ xs)) a.2
+      let here : layout_within ctx.declarations depth ty ≡ some l = grind only (a.1, b.2)
+      let later : traverse (layout_within ctx.declarations depth) types ≡ some layouts =
+          grind only (b.1, b.2)
+      same ← agree posn off
+      first ← use-field ty l here
+      exact ← agree (total first.0) l.size
+      rest ←
+          check-fields {ctx = ctx} {depth = depth} use-field rev (off + l.size) types offsets
+            layouts later
+      some (first.0 ++ rest.0,
+          rw same (field {sizes = first.0} exact (rw (zero-div (256 ^ off)) first.2) rest.1))
+check-fields _ _ _ _ _ _ _ = none
 
-abbrev Struct : Context → TypeId → GenericArgs → List Concrete → Type 0
-Struct ctx id args fields =
-    (d : TypeDefinition) × (ctx.declarations.types id ≡ some d)
-    × (variants_of ctx.declarations (instance_of id args) ≡ some [ fields ])
-    × (d.repr ≡ default_repr)
-    × (d.hides_niche ≡ false)
+pub convert :
+    {rev : Bool} (own : Concrete) (offsets : List ℕ) (layouts : List Layout) (extent : Extent)
+    (tag : Range) (sizes : List ℕ)
+    → WritesAs rev (structure own (pair_up part offsets layouts)) sizes extent.size
+    → WritesAs rev
+        ((aggregate_layout wasm_js own (
+            shape_from
+              record {
+                offsets = [ offsets ];
+                extent = extent;
+                tags = [ none ];
+                untagged = some zero;
+                tag = tag;
+              }
+              [ layouts ])).encode
+          0)
+        sizes extent.size
+convert own offsets layouts extent tag sizes ok (aggregate t zero vs) ws b e is =
+    ok (aggregate t zero vs) ws b e is
+convert own offsets layouts extent tag sizes ok (aggregate t (suc _) vs) ws b e is =
+    absurd (grind is)
+convert own offsets layouts extent tag sizes ok _ ws b e is = absurd (cc is)
 
-abbrev byte-args : GenericArgs
-byte-args = next_arg (scalar (Ty.int u8)) no_args
+abbrev fits : (x y : ℕ) → Option (x ≤ y)
+fits zero y = some omega
+fits (suc x) zero = none
+fits (suc x) (suc y) = do smaller ← fits x y; some (omega smaller)
 
-abbrev word-type : Concrete
-word-type = scalar (Ty.int u32)
+abbrev checked-variant :
+    (rev : Bool) (ctx : Context) (depth : ℕ) (own : Concrete) (types : List Concrete)
+    (layouts : List Layout)
+    → FieldsFor false ctx depth
+    → traverse (layout_within ctx.declarations depth) types ≡ some layouts
+    → (a : Arrangement)
+    → Option (
+        (sizes : List ℕ) × WritesAs rev
+          ((aggregate_layout wasm_js own (shape_from a [ layouts ])).encode 0)
+          sizes a.extent.size)
+checked-variant rev ctx depth own types layouts check typed
+      record {
+        offsets = [ offsets ];
+        extent = extent;
+        tags = [ none ];
+        untagged = some zero;
+        tag = tag;
+      } =
+    do
+      ok ← check-fields {ctx = ctx} {depth = depth} check rev 0 types offsets layouts typed
+      fits ← fits (total ok.0) extent.size
+      some (ok.0,
+          convert own offsets layouts extent tag ok.0 (
+            writes {fields = pair_up part offsets layouts} {sizes = ok.0} {size = extent.size} own
+              (omega fits) ok.1))
+checked-variant _ _ _ _ _ _ _ _ _ = none
 
-struct-layout :
-    (ctx : Context) (id : TypeId) (args : GenericArgs) (fields : List Concrete) (depth : ℕ)
-    → Struct ctx id args fields
-    → layout_within ctx.declarations (suc depth) (instance_of id args)
-      ≡ bind
-          (bind
-            (bind
-              (traverse (traverse (layout_within ctx.declarations depth)) [ fields ])
-              (arrange ctx.declarations default_repr [ fields ]))
-            (if_small ctx.declarations))
-          λ shape. some (aggregate_layout ctx.declarations.target (instance_of id args) shape)
-struct-layout ctx id args fields depth spec =
-    let d = ctx.declarations in
-    let own = instance_of id args in
-    let by : Option (List (List Concrete)) → Option Layout = λ variants.
-      bind
-        (bind
-          (bind variants
-            λ vs. bind (traverse (traverse (layout_within d depth)) vs) (arrange d default_repr vs))
-          (if_small d))
-        λ shape. some (aggregate_layout d.target own shape) in
-    let double : (o : Option Layout) → bind (bind o some) some ≡ o = elim [
-      | none ↦ refl
-      | some x ↦ refl
-    ] in
-    let same : layout_within d (suc depth) own ≡ bind (bind (by (variants_of d own)) some) some =
-      rw (spec.1, spec.3, spec.4) refl in
-    same ∙ double (by (variants_of d own)) ∙ ap by spec.2
+abbrev single : (a : List (List Concrete)) → Option ((ts : List Concrete) × (a ≡ [ ts ]))
+single [ ts ] = some (ts, refl)
+single _ = none
 
-abbrev pub DecoderTypes : Context → Type 0
-DecoderTypes ctx =
-    (b w r m : TypeId) × Aimed ctx
-    × (2 ≤ ctx.declarations.limits.max_type_depth)
-    × (concrete ctx (generic 3) ≡ some (instance_of b no_args))
-    × (concrete ctx (generic 4) ≡ some (instance_of w no_args))
-    × Struct ctx b no_args [ instance_of r byte-args, word-type, scalar Ty.bool ]
-    × Struct ctx w no_args [ instance_of m byte-args, word-type ]
-    × Struct ctx r byte-args [ scalar non_null, word-type ]
-    × Struct ctx m byte-args [ scalar non_null, word-type ]
+abbrev unrestricted : (r : Repr) → Option (r.valid ≡ none)
+unrestricted record { valid = none; orders = _; align = _; tag = _; discriminants = _ } = some refl
+unrestricted _ = none
 
-reader-shape : (ctx : Context) (bid rid : TypeId)
-    → Aimed ctx
-    → 2 ≤ ctx.declarations.limits.max_type_depth
-    → Struct ctx bid no_args [ instance_of rid byte-args, word-type, scalar Ty.bool ]
-    → Struct ctx rid byte-args [ scalar non_null, word-type ]
-    → (shape_of ctx.declarations (instance_of bid no_args)
-        ≡ some (bits-shape (instance_of rid byte-args)))
-      × (layout_of ctx.declarations (instance_of bid no_args)
-          ≡ some (bits (instance_of bid no_args) (instance_of rid byte-args)))
-reader-shape ctx bid rid aimed deep head input =
-    let b = instance_of bid no_args in
-    let r = instance_of rid byte-args in
-    let n = ctx.declarations.limits.max_type_depth - 2 in
-    let depth : ctx.declarations.limits.max_type_depth ≡ suc (suc n) = omega deep in
-    let d = ctx.declarations in
-    let by : Option (List (List Concrete)) → Option Shape = λ variants. bind variants λ vs.
-      bind (traverse (traverse (layout_within d (suc (suc n)))) vs) (arrange d default_repr vs) in
-    let shaped : shape_by d (layout_within d (suc (suc n))) b ≡ by (variants_of d b) =
-      rw (head.1, head.3) refl in
-    let shape : shape_of d b ≡ some (bits-shape r) =
-      ap (λ k. shape_by d (layout_within d k) b) depth
-      ∙ shaped
-      ∙ ap by head.2
-      ∙ ap
-          (λ o.
-            bind
-              (bind (bind o λ l. some [ l, int_layout d.target u32, bool_layout d.target ])
-                λ ls. some [ ls ])
-              (arrange d default_repr [ [ r, word-type, scalar Ty.bool ] ]))
-          (struct-layout ctx rid byte-args _ (suc n) input)
-      ∙ rw (aimed, arrange) refl in
-    let build : Option Shape → Option Layout =
-      λ o. bind (bind o (if_small d)) λ sh. some (aggregate_layout d.target b sh) in
-    let same : layout_of d b ≡ bind (bind (build (shape_of d b)) some) some =
-      rw (head.1, head.3, head.4) refl in
-    (shape, same ∙ ap (λ o. bind (bind (build o) some) some) shape ∙ rw (aimed, if_small) refl)
+pub by-layout :
+    (ctx : Context) (d id : ℕ) (args : GenericArgs) (def : TypeDefinition) (types : List Concrete)
+    (layouts : List Layout) (l : Layout)
+    → ctx.declarations.types id ≡ some def
+    → def.repr.valid ≡ none
+    → variants_of ctx.declarations (instance_of id args) ≡ some [ types ]
+    → traverse (layout_within ctx.declarations d) types ≡ some layouts
+    → layout_within ctx.declarations (suc d) (instance_of id args) ≡ some l
+    → let dec = ctx.declarations in
+      let a = arrangement_of dec.target def.repr [ map extent_of layouts ] in
+      let r = aggregate_layout dec.target (instance_of id args) (shape_from a [ layouts ]) in
+      record r { niche = cond def.hides_niche no_niche r.niche } ≡ l
+by-layout ctx d id args def types layouts l declared valid ts ls has =
+    let dec = ctx.declarations in
+    let ty = instance_of id args in
+    let fetch = layout_within dec d in
+    let outer =
+      bind_found (dec.types id)
+        (λ x.
+          bind
+            (bind (composite_layout dec fetch ty)
+              λ plain. some (restricted dec.target x.repr.valid plain))
+            λ r. some (record r { niche = cond x.hides_niche no_niche r.niche }))
+        has in
+    let same : outer.0 ≡ def = grind only (declared, outer.1) in
+    let ready = rw (same, valid) at outer.2 in
+    let finish =
+      bind_found (bind (composite_layout dec fetch ty) λ x. some x)
+        (λ r. some (record r { niche = cond def.hides_niche no_niche r.niche })) ready in
+    let plain = bind_found (composite_layout dec fetch ty) (λ x. some x) finish.1 in
+    let actual =
+      bind_found (bind (shape_by dec fetch ty) (if_small dec))
+        (λ shape. some (aggregate_layout dec.target ty shape)) plain.1 in
+    let arranged = bind_found (shape_by dec fetch ty) (if_small dec) actual.1 in
+    let get-def =
+      bind_found (dec.types id)
+        (λ x.
+          bind (variants_of dec ty)
+            λ vs. bind (traverse (traverse fetch) vs) (arrange dec x.repr vs))
+        arranged.1 in
+    let get-types =
+      bind_found (variants_of dec ty)
+        (λ vs. bind (traverse (traverse fetch) vs) (arrange dec get-def.0.repr vs)) get-def.2 in
+    let definition : get-def.0 ≡ def = grind only (get-def.1, declared) in
+    let variants : get-types.0 ≡ [ types ] = grind only (get-types.1, ts) in
+    let make = λ (x : TypeDefinition) (vs : List (List Concrete)).
+      bind (traverse (traverse fetch) vs) (arrange dec x.repr vs) in
+    let reduced =
+      subst (λ vs. make def vs ≡ some arranged.0) variants
+        (subst (λ x. make x get-types.0 ≡ some arranged.0) definition get-types.2) in
+    let made : arrange dec def.repr [ types ] [ layouts ] ≡ some arranged.0 =
+      subst
+        (λ xs.
+          bind (bind xs λ rows. some [ rows ]) (arrange dec def.repr [ types ]) ≡ some arranged.0)
+        ls reduced in
+    let chosen = only_if_found _ _ made in
+    let fits = only_if_found _ _ arranged.2 in
+    grind only (finish.2, plain.2, actual.2, chosen.1, fits.1)
 
-abbrev pub ReaderTypes : Context → Type 0
-ReaderTypes ctx =
-    (b r : TypeId) × Aimed ctx
-    × (2 ≤ ctx.declarations.limits.max_type_depth)
-    × (concrete ctx (generic 0) ≡ some (instance_of b no_args))
-    × Struct ctx b no_args [ instance_of r byte-args, word-type, scalar Ty.bool ]
-    × Struct ctx r byte-args [ scalar non_null, word-type ]
-
-abbrev pub member : ℕ → RattleLanguage.Syntax.Place
-member i = field_of (deref (copy 0) (generic 0)) 0 i
-
-nested-offset : (p : Option Pointer) (f : Pointer → Option Action) (n : ℕ)
-    → bind p (λ q. f (offset_by (offset_by q 0) n)) ≡ bind p λ q. f (offset_by q n)
-nested-offset none f n = refl
-nested-offset (some p) f n =
-    let same : p.address + 0 ≡ p.address = omega in
-    ap (λ a. f (offset_by (record p { address = a }) n)) same
-
-pub reader-layouts : (ctx : Context) (types : ReaderTypes ctx)
-    → FieldAt (member 0) (copy 0) 0 (slice (instance_of types.1 byte-args)) ctx
-      × FieldAt (member 1) (copy 0) 8 (int_layout wasm_js u32) ctx
-      × FieldAt (member 2) (copy 0) 12 (bool_layout wasm_js) ctx
-      × FieldAt (field_of (member 0) 0 0) (copy 0) 0 (pointer_layout wasm_js 1) ctx
-      × FieldAt (field_of (member 0) 0 1) (copy 0) 4 (int_layout wasm_js u32) ctx
-reader-layouts ctx types =
-    let d = ctx.declarations in
-    let n = d.limits.max_type_depth - 1 in
-    let depth : d.limits.max_type_depth ≡ suc n = omega types.3 in
-    let r = instance_of types.1 byte-args in
-    let input = types.6 in
-    let b = reader-shape ctx types.0 types.1 types.2 types.3 types.5 input in
-    let source : layout_of d r ≡ some (slice r) =
-      ap (λ k. layout_within d (suc k) r) depth
-      ∙ struct-layout ctx types.1 byte-args _ (suc n) input
-      ∙ rw (types.2, arrange, if_small) refl in
-    let by : Option (List (List Concrete)) → Option Shape = λ variants.
-      bind variants
-        λ vs. bind (traverse (traverse (layout_within d (suc n))) vs) (arrange d default_repr vs) in
-    let shaped : shape_of d r ≡ by (variants_of d r) =
-      ap (λ k. shape_by d (layout_within d k) r) depth ∙ rw (input.1, input.3) refl in
-    let shape : shape_of d r
-        ≡ some (
-            plain 8
-              [ at-offset 0 (pointer_layout wasm_js 1), at-offset 4 (int_layout wasm_js u32) ]) =
-      shaped ∙ ap by input.2 ∙ rw (types.2, arrange) refl in
-    (λ locals next. rw (types.4, b.1, b.0, types.5.2, source) refl,
-      λ locals next. rw (types.4, b.1, b.0, types.5.2, types.2) refl,
-      λ locals next. rw (types.4, b.1, b.0, types.5.2, types.2) refl,
-      λ locals next.
-        rw (types.4, b.1, b.0, types.5.2, source, shape, input.2, types.2)
-          (nested-offset _ (λ q. next q (pointer_layout wasm_js 1)) 0),
-      λ locals next.
-        rw (types.4, b.1, b.0, types.5.2, source, shape, input.2, types.2)
-          (nested-offset _ (λ q. next q (int_layout wasm_js u32)) 4))
-
-pub decoder-layouts : (ctx : Context)
-    → DecoderTypes ctx
-    → Storage (generic 3) 16 4 ctx
-      × Storage (generic 4) 12 4 ctx
-      × RecordLayout (generic 3) [ 4, 4, 4, 1 ] ctx
-      × RecordLayout (generic 4) [ 4, 4, 4 ] ctx
-      × FlagField (generic 3) 2 12 ctx
-decoder-layouts ctx types =
-    let b = instance_of types.0 no_args in
-    let w = instance_of types.1 no_args in
-    let r = instance_of types.2 byte-args in
-    let m = instance_of types.3 byte-args in
-    let n = ctx.declarations.limits.max_type_depth - 2 in
-    let depth : ctx.declarations.limits.max_type_depth ≡ suc (suc n) = omega types.5 in
-    let head = types.8 in
-    let tail = types.9 in
-    let output = types.11 in
-    let d = ctx.declarations in
-    let src = reader-shape ctx types.0 types.2 types.4 types.5 head types.10 in
-    let source = src.1 in
-    let destination : layout_of d w ≡ some (window w m) =
-      ap (λ k. layout_within d (suc k) w) depth
-      ∙ struct-layout ctx types.1 no_args _ (suc (suc n)) tail
-      ∙ ap
-          (λ o.
-            bind
-              (bind
-                (bind (bind (bind o λ l. some [ l, int_layout d.target u32 ]) λ ls. some [ ls ])
-                  (arrange d default_repr [ [ m, word-type ] ]))
-                (if_small d))
-              λ shape. some (aggregate_layout d.target w shape))
-          (struct-layout ctx types.3 byte-args _ (suc n) output)
-      ∙ rw (types.4, arrange, if_small) refl in
-    (layout-storage {context = ctx} {ty = generic 3} types.6 source,
-      layout-storage {context = ctx} {ty = generic 4} types.7 destination, (b, bits b r, types.6,
-        source, omega, omega,
-        λ v ws bytes is _ encoded. (bits-match {t = b} {s = r} 0 v ws bytes is encoded).1),
-      (w, window w m, types.7, destination, omega, omega,
-        λ v ws bytes is _ encoded. (window-match {t = w} {s = m} 0 v ws bytes is encoded).1),
-      λ locals p next. rw (types.6, source, src.0, head.2) refl)
+abbrev pub supported :
+    (rev : Bool) (ctx : Context) → Aimed ctx → (depth : ℕ) → FieldsFor rev ctx depth
+supported rev ctx aimed zero ty l has = none
+supported false ctx aimed (suc d) (scalar (int u32)) l has =
+    let equal : int_layout wasm_js u32 ≡ l = grind (has, aimed) in
+    rw (← equal) (some ([ 4 ], omega, number))
+supported false ctx aimed (suc d) (scalar non_null) l has =
+    let equal : pointer_layout wasm_js 1 ≡ l = grind (has, aimed) in
+    rw (← equal) (some ([ 4 ], omega, address))
+supported false ctx aimed (suc d) (scalar bool) l has =
+    let equal : bool_layout wasm_js ≡ l = grind (has, aimed) in
+    rw (← equal) (some ([ 1 ], omega, flag))
+supported rev ctx aimed (suc d) (instance_of id args) l has = do
+  let dec = ctx.declarations
+  let own = instance_of id args
+  def ← proof (dec.types id)
+  valid ← unrestricted def.0.repr
+  types ← proof (variants_of dec own)
+  one ← single types.0
+  fields ← proof (traverse (layout_within dec d) one.0)
+  let a = arrangement_of dec.target def.0.repr [ map extent_of fields.0 ]
+  let shape = shape_from a [ fields.0 ]
+  result ← checked-variant rev ctx d own one.0 fields.0 (supported false ctx aimed d) fields.1 a
+  let record-layout = aggregate_layout dec.target own shape
+  let final = record record-layout { niche = cond def.0.hides_niche no_niche record-layout.niche }
+  let derived : final ≡ l =
+      by-layout ctx d id args def.0 one.0 fields.0 l def.1 valid (types.1 ∙ ap some one.1) fields.1
+        has
+  let done : WritesAs rev (record-layout.encode 0) result.0 a.extent.size =
+      subst (λ t. WritesAs rev ((aggregate_layout t own shape).encode 0) result.0 a.extent.size)
+        (sym aimed) result.1
+  ok ← fits (total result.0) a.extent.size
+  rw (← derived) (some (result.0, ok, done))
+supported _ _ _ _ _ _ _ = none

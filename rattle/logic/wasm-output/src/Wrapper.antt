@@ -24,14 +24,13 @@ from RattleWasm.Numeric use add32, and32, gtu32, lt32, shl32, sub32
 from RattleWasm.Typing use
     Context, Expression, Signature, binary-op, end, get, i32, i64, if-then, next, trap
 from RattleWasmOutput.Branch use BinaryLeaf, SliceCopy, binary-leaf, copy-leaf
-from RattleWasmOutput.Decompress use Subrange, range-leaf
 from RattleWasmOutput.First use Length, length-leaf, refused, stack-base
 from RattleWasmOutput.Host use Bytewise
 from RattleWasmOutput.Linking use Leaf, Row, Table, leaf-row, links
 from RattleWasmOutput.Rules use
     CallSite, Emits, MapSites, Passed, Reaches, ResultWords, calls, constructs, copied, counted,
     here, join, literally, no-gets, no-sets, none-passed, none-pushed, one-get, one-passed,
-    one-pushed, picks, pile, place-one, returns, sets, stack-pointer, then
+    one-pushed, picks, pile, place-one, returns, scalars, sets, stack-pointer, then
 from RattleWasmOutput.Runs use Ends, Platform, stack-top
 from RattleWasmOutput.Stack use
     Buffered, Disjoint, Within, buffered-keep, buffered-ops, buffered-reserve, buffered-start,
@@ -118,18 +117,18 @@ mod _ (linked : Instance → ℕ → List ℕ → ℕ → Type 0) (id : Function
           (forwarding id)
           (forward-code index).code
           []
-  forward-emits ctx = sets (picks refl omega (byte omega)) (byte omega) refl omega (
-      sets (picks refl omega (byte omega)) (byte omega) refl omega (
-        constructs {sizes = [ 1, 1 ]}
+  forward-emits ctx = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      sets (picks omega omega (byte omega)) (byte omega) refl omega (
+        constructs {width = 2} (scalars omega)
           (one-pushed (copied refl (one-get (byte omega) no-gets))
             (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
-          (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-          (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-            sets (picks refl omega (byte omega)) (byte omega) refl omega (
-              constructs {sizes = [ 1, 1 ]}
+          (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+          (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+            sets (picks omega omega (byte omega)) (byte omega) refl omega (
+              constructs {width = 2} (scalars omega)
                 (one-pushed (copied refl (one-get (byte omega) no-gets))
                   (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
-                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
+                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
                 (calls
                   (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) (
                     one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) (
@@ -137,7 +136,7 @@ mod _ (linked : Instance → ℕ → List ℕ → ℕ → Type 0) (id : Function
                         none-pushed)))
                   (byte small) (place-one no-sets (byte omega)) refl omega
                   (record { id = id; generic_args = [] }, λ _. refl, target)
-                  (returns (copied refl (one-get (byte omega) no-gets)))))))))
+                  (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))))
 
   pub forward-row :
       {m : Module} {program : Program} {platform : Platform} {Good : Store → Memory → Type 0}
@@ -363,7 +362,6 @@ finish true p n q k x before after v [ y ] exported wrap is path =
 
 pub data Helper (m : Module) (i : ℕ) (f : Function) : List ℕ → ℕ → Type 0 where
   measure : Length m i f → Helper m i f [ 2 ] 1
-  subrange : Subrange m i f → Helper m i f [ 2, 2 ] 2
   transfer : SliceCopy m i f → Helper m i f [ 2, 2 ] 1
   binary : BinaryLeaf m i f → Helper m i f [ 1, 1 ] 1
 
@@ -371,7 +369,6 @@ helper-leaf : {m : Module} {i : ℕ} {f : Function} {sizes : List ℕ} {width : 
     → Helper m i f sizes width
     → Leaf m i f sizes width
 helper-leaf {f = f} (measure checked) = length-leaf {f = f} checked
-helper-leaf {f = f} (subrange checked) = range-leaf {f = f} checked
 helper-leaf {f = f} (transfer checked) = copy-leaf {f = f} checked
 helper-leaf {f = f} (binary checked) = binary-leaf {f = f} checked
 
@@ -444,6 +441,6 @@ mod _ (m : Module) (program : Program) (platform : Target)
           (buffered-start initial p n q k refl bytes input output dis) ran 1 [ body, 11 ] [ 11 ] []
           ls [] [] (byte port.3) in
       let result =
-        finish level p n q k x (heap cursor memory) landed.0 v landed.1 port.1 port.2 landed.2
+        finish level p n q k x (heap cursor memory) landed.0 v landed.1 port.1 port.2 landed.2.0
           (join (start level body cursor p n q k x memory exact limit input output dis) landed.3) in
       (landed.0, result.0, result.1, result.2, result.3, landed.4, landed.5)

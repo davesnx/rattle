@@ -77,6 +77,24 @@ For a sequence of calls and host copies, chain each claim's final store to the n
 
 No operation of the library is restricted to experimental builds: the crate has no `unproved` code, axioms or unchecked cases. The command's `main` and the functions that read the file and parse the arguments are `#[unconfined]`, since they do IO, so they promise nothing themselves.
 
+## Run the Core assertions
+
+From `rattle/`, with Node, Git and WABT's `wast2json` on `PATH`, run:
+
+```sh
+bazel run //tools/wasm/tests:core -- /absolute/path/to/WebAssembly/spec
+```
+
+The [runner](tests/core.mjs) reads `test/core/*.wast` from commit
+`c92c47aa986f7e88a1bf355a17aaeeaa401f23ca` in that repository, regardless of
+the checked-out branch. WABT converts the scripts. The [driver](tests/src/core_driver.rt)
+validates the bytes and runs each sequence of calls on the same instance.
+
+Each file gets pass, failure and skip counts. Every skip includes its line
+and reason, such as an unsupported instruction, a linking requirement or a
+host limit. Skips do not count as passes. A failed assertion, a missing
+assertion or an unexpected conversion error fails the run.
+
 ## What is trusted
 
 The claim is about native code, so it has the limits of [the compiler's theorem](../../compiler/backend/refinement/README.md#limits) and [its trusted base](../../docs/THREAT_MODEL.md#what-is-trusted). The interpreter may abort for lack of stack or memory, and nothing bounds its time.
@@ -85,9 +103,9 @@ It also trusts the model itself: that `logic/wasm` says what the Core specificat
 
 ## With the compiler's checker
 
-The compiler's output checker, which is later work, will prove that the bytes Rattle emits behave as their MIR does, in this same model. Its claim and the interpreter's compose only when all of these agree:
+The compiler's [output checker](../../logic/wasm-output/README.md) relates the emitted zlib module to returning MIR runs in this same model. Its claim and the interpreter's compose only when all of these agree:
 
-- **The byte list.** Both are about one exact list. The checker compares the delivered file byte for byte, and `validate` decodes all of it.
+- **The byte list.** Both are about one exact list. The checker calls `validate` on the bytes the compiler is about to write. The host must load those same bytes.
 - **The model's revision.** Both libraries are built against the same `logic/wasm`. A change to a rule or a signature there is a change to both claims.
 - **Export identities.** An export is a name, and the model's `Exported` finds its function through the module's export list. The interpreter runs whatever the bytes map a name to. Two exports with one signature can be swapped and stay valid, so the checker has to compare each name's function with the one the compiler meant, and reject a mismatch. That test belongs to the checker's library and is not in this crate.
 - **The ABI.** Arguments and results are the bits of `i32` and `i64` values. What a pointer, a length or a status means is the checker's claim, with the layout of the stack, the heap and the statics.

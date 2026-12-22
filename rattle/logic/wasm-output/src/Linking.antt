@@ -24,9 +24,9 @@ from RattleWasm.Module use Code, Module
 from RattleWasm.Typing use Signature
 from RattleWasmOutput.Operators use Aimed
 from RattleWasmOutput.Rules use
-    Agree, Backs, CallSite, Called, Emits, Keeps, Maps, Passed, Reaches, Reserves, ResultWords,
-    Sites, StackOps, function-results, home, none-passed, one-passed, pile, slot, stack-pointer,
-    take-pile, then, total
+    Agree, Backs, CallSite, Called, Emits, Keeps, Maps, Passed, Reaches, Reserves, Returned, Sites,
+    StackOps, function-results, home, none-passed, one-passed, pile, slot, stack-pointer, take-pile,
+    then, total
 from RattleWasmOutput.Runs use
     Ends, Platform, abort-ends, along, bind-fault-ends, bind-pure-ends, reserve-ends
 from native.List use drop, get_elem?, length, length-append, take
@@ -268,7 +268,7 @@ mod _ (program : Program) (platform : Platform) (aimed : program.declarations.ta
       → j ≤ limit
       → Good st mem
       → Ends program platform j mem (run_function context f values) mem' v
-      → (st' : Store) × (k : List ℕ) × ResultWords arity v k
+      → (st' : Store) × (k : List ℕ) × Returned arity v k
         × (length words ≡ total sizes)
         × Reaches m
             (active (frame arity c.code [] (words ++ zeros c.locals) []) cs st)
@@ -304,7 +304,7 @@ mod _ (program : Program) (platform : Platform) (aimed : program.declarations.ta
       → Ends program platform i mem (enter-callee program (call callee values result)) mem' v
       → (r : ℕ) (bytes rest stack ls : List ℕ) (labels : List Label) (cs : List Frame)
       → Unsigned 5 bytes index rest
-      → (st' : Store) × (ws : List ℕ) × ResultWords width v ws
+      → (st' : Store) × (ws : List ℕ) × Returned width v ws
         × Reaches m
             (active (frame r (16 ∷ bytes) (pile words stack) ls labels) cs st)
             (active (frame r rest (pile ws stack) ls labels) cs st')
@@ -340,7 +340,8 @@ mod _ (program : Program) (platform : Platform) (aimed : program.declarations.ta
             active (frame (length s.results) c.code [] (words ++ zeros c.locals) [])
               (frame r rest x ls labels ∷ cs) st))
           (left words stack (length s.parameters) arity) second in
-      (ran.0, ran.1, (ran.2.0, ran.2.1 ∙ row.7), then third ran.4, ran.5, ran.6)
+      (ran.0, ran.1, ((ran.2.0.0, ran.2.0.1 ∙ row.7), λ four. ran.2.1 (row.7 ∙ four)),
+        then third ran.4, ran.5, ran.6)
 
   -- Every linked function's index does what the call rule assumes, for calls of any length.
   pub links : Table → (limit : ℕ) → Called program platform linked Good {m = m} limit

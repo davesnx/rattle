@@ -84,6 +84,13 @@ fn compiler_module() {
     assert!(all == locals);
     assert!(encoded == &APP[57..85]);
     assert!(module.definition(3).is_none());
+    let arm: &[u8] = &[12, 1, 5, 11];
+    let Some(tail) = wasm::check_arm(&module, locals, &[], 1, arm, true) else {
+        panic!()
+    };
+    assert!(tail == &[11]);
+    assert!(wasm::check_arm(&module, locals, &[], 0, arm, true).is_none());
+    assert!(wasm::check_arm(&module, locals, &[], 1, arm, false).is_none());
     let Some(code) = module.code(0) else { panic!() };
     for instruction in code {
         if matches!(instruction.op, Op::Unreachable) {
@@ -123,6 +130,17 @@ fn valid_modules_outside_the_profile_are_unsupported() {
     );
     reject(&bytes(b"\x04\x04\x01\x70\0\0"), Kind::Unsupported, 8);
     reject(&bytes(b"\x01\x05\x01\x60\0\x01\x7d"), Kind::Unsupported, 14);
+    reject(
+        &bytes(b"\x01\x06\x01\x60\0\x01\x63\x70"),
+        Kind::Unsupported,
+        14,
+    );
+    reject(
+        &bytes(b"\x01\x06\x01\x60\0\x01\x64\x70"),
+        Kind::Unsupported,
+        14,
+    );
+    reject(&bytes(b"\x01\x05\x01\x60\0\x01\x6e"), Kind::Unsupported, 14);
     reject(
         &function(b"\x0a\x10\x01\x0e\0\x44\0\0\0\0\0\0\0\0\x1a\x41\0\x0b"),
         Kind::Unsupported,

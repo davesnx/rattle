@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![targets("x86_64-linux")]
+#![total(derives)]
+#![never_panics]
 
 mod binary;
 mod execute;
@@ -10,6 +12,7 @@ mod validate;
 
 use binary::Reader;
 pub use execute::{Fault, Instance, Value};
+pub use validate::check_arm;
 
 ghost { from RattleWasm.Binary use Signed32, Signed64, Unsigned, Unsigned64 };
 ghost { from RattleWasm.Module use Decodes, Index, Valid, Vector, magic };
@@ -18,7 +21,7 @@ ghost { from native.List use get_elem? };
 ghost { from std.List use map };
 
 #[total]
-fn unsigned(input: &mut &[u8], left: u8) -> Option<u32>
+pub fn unsigned(input: &mut &[u8], left: u8) -> Option<u32>
     ensures { (value : ℕ) → result ≡ Some value → Unsigned left input.old.now value input.new.now }
     ensures complete {
         (value : ℕ) (rest : List ℕ) → left ≤ 5 → Unsigned left input.old.now value rest
@@ -65,7 +68,7 @@ fn unsigned64(input: &mut &[u8], left: u8) -> Option<u64>
 }
 
 #[total]
-fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
+pub fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
     ensures { (value : ℕ) → result ≡ Some value → Signed32 left input.old.now value input.new.now }
 {
     let (first, tail) = input.split_first()?;
@@ -94,7 +97,7 @@ fn signed32(input: &mut &[u8], left: u8) -> Option<u32>
 }
 
 #[total]
-fn signed64(input: &mut &[u8], left: u8) -> Option<u64>
+pub fn signed64(input: &mut &[u8], left: u8) -> Option<u64>
     ensures { (value : ℕ) → result ≡ Some value → Signed64 left input.old.now value input.new.now }
 {
     let (first, tail) = input.split_first()?;
@@ -356,6 +359,18 @@ impl<'a> Module<'a> {
         }
     {
         Some(self.bodies.get(index)?.locals.as_slice())
+    }
+
+    pub fn has_memory_maximum(&self, pages: usize) -> bool
+        ensures {
+            result ≡ true → (l : types.Limits) × (self.now.memory ≡ Some l)
+                × (l.maximum ≡ pages)
+        }
+    {
+        let Some(limits) = self.memory else {
+            return false
+        };
+        limits.maximum == pages
     }
 
     pub fn definition(&self, index: usize) -> Option<(&Signature, &[ValueType], &'a [u8])>

@@ -39,6 +39,8 @@ from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
+pub mod Allows
+
 pub data Kind : List ℕ → ValueType → List ℕ → Type 0 where
   kind-i32 : {rest : List ℕ} → Kind (127 ∷ rest) I32 rest
   kind-i64 : {rest : List ℕ} → Kind (126 ∷ rest) I64 rest
@@ -734,6 +736,13 @@ branch-types results label = map scalar (branch-list results label)
 
 abbrev pub labels-of : List validate-Label → List ValueType → List (List Scalar)
 labels-of labels results = reverse (map (branch-types results) labels)
+
+abbrev pub empty-label : validate-Label
+empty-label = record { result = none; repeat = false; outer = false }
+
+abbrev pub outer-labels : ℕ → List validate-Label
+outer-labels zero = []
+outer-labels (suc depth) = outer-labels depth ++ [ empty-label ]
 
 abbrev pub Ready : Module → List ValueType → List ValueType → List validate-Label → List ℕ
     → List ℕ → List Scalar → Type 0

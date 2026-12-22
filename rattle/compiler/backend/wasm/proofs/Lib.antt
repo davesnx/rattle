@@ -3,30 +3,1119 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use highest_place, leading_zeros
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
-from Rattle.mir.specs.Bodies use body_of
-from Rattle.wasm.specs use model-of
+from Rattle.mir.specs.Bodies use body_of, statement_of
+from Rattle.mir.specs.Meaning use
+    binary_op_of, generic_arg_of, int_ty_of, operand_of, rvalue_of, ty_of
+from Rattle.mir.types use rvalue-Projection as Projection, ty-IntTy as IntTy, ty-Ty as Ty
+from Rattle.wasm.specs use checker-context, labels-of, limits, model-of, outer-labels
 from Rattle.wasm_output.crate.needs use
+    access-returns-goal, address-returns-goal, address-returns-in-Some-2-goal,
+    address-returns-in-Some-3-goal, address-returns-in-Some-goal,
+    after_selection-returns-else-target-goal, after_selection-returns-goal, aggregate-returns-goal,
+    aggregate-returns-then-size-eq1-goal, aggregate-returns-then-size-eq2-goal,
     argument-returns-goal, argument-returns-then-eq-goal, arithmetic-returns-goal,
-    arithmetic-returns-in-Some-goal, bit_reader-returns-goal, block_start-returns-2-goal,
-    check_bound-returns-goal, check_dispatch-returns-goal, decoder-returns-2-goal,
-    decoder_code-returns-goal, inspect_bound-returns-goal, instruction-returns-goal,
-    same-returns-then-eq-goal, zeros-returns-goal
-from Rattle.wasm_output.specs use argument
+    arithmetic-returns-in-Some-goal, arithmetic_line-returns-goal,
+    arithmetic_line-returns-in-Some-goal, arithmetic_line-returns-in-U64-2-goal,
+    arithmetic_line-returns-in-U64-goal, arm_result-returns-else-target-goal,
+    arm_result-returns-goal, array_index-returns-goal, bit_reader-returns-goal,
+    block_start-returns-2-goal, branches-returns-else-next-goal, branches-returns-goal,
+    check_bound-returns-goal, check_dispatch-returns-goal, composition-returns-in-Copy-goal,
+    composition-returns-in-Function-goal, composition-returns-then-first-eq0-goal,
+    continuation-returns-in-Block-goal, continuation-returns-in-Load-goal,
+    continuation-returns-in-Loop-goal, continuation-returns-in-Store-goal, decoder-returns-2-goal,
+    decoder_code-returns-goal, destination-returns-goal, destination-returns-then-index-eq0-goal,
+    destination-returns-then-label-goal, direct-returns-goal, direct-returns-in-Ge-goal,
+    direct-returns-in-Gt-goal, direct-returns-in-Le-goal, direct-returns-in-Lt-goal,
+    direct-returns-then-not-matches-goal, frame_size-returns-in-Some-goal, gather-returns-goal,
+    gather-returns-then-count-eq0-goal, gets-returns-goal, gets-returns-then-width-eq0-goal,
+    inspect_bound-returns-goal, instruction-returns-goal, line-returns-goal,
+    literal_bytes-returns-else-next-goal, literal_bytes-returns-goal, order_array-returns-goal,
+    places-returns-goal, places-returns-then-width-eq0-goal, product_line-returns-goal,
+    push-returns-goal, push-returns-in-Copy-goal, push-returns-in-U64-goal,
+    push-returns-then-code-eq66-goal, push_all-returns-else-next-goal, push_all-returns-goal,
+    push_fields-returns-else-next-goal, push_fields-returns-goal, receive-returns-goal,
+    receive-returns-then-width-eq4-goal, record_store-returns-goal, same-returns-then-eq-goal,
+    scatter-returns-goal, scatter-returns-then-count-eq0-goal, scatter-returns-then-count-le2-goal,
+    scatter-returns-then-op-eq54-goal, scatter-returns-then-op-eq58-goal,
+    scoped-returns-in-Term-goal, segment-returns-in-Cond-goal, segment-returns-in-Exit-goal,
+    segment-returns-in-Return-goal, segment-returns-then-debt-ne0-goal,
+    segment-returns-then-is_empty-goal, segment-returns-then-is_same-goal,
+    selection-returns-in-Switch-goal, shift_guard-returns-goal, slice_load-returns-goal,
+    slice_load-returns-then-len-eq0-goal, stride-returns-goal, unpack-returns-else-statement-goal,
+    unpack-returns-goal, unpack-returns-then-dst-src-goal, widened-returns-goal, word-returns-goal,
+    word-returns-then-len-eq0-goal, word-returns-then-mid-eq11-goal, zeros-returns-goal
+from Rattle.wasm_output.specs use
+    Access, Failure, Fragment, Word, add-branch, argument, as-word, field-view, field_type, goal-of,
+    length-widths, path_of, record_widths, represented, resolved, reversed, sequences, tracked
 from Rattle.wasm_output.types use Argument
-from RattleLanguage.Syntax use Term
-from RattleWasmOutput.CompressBound use checked, from-entry, reduced
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use
+    BinaryOp, IntTy as Kind, Operand, Term, Ty as SourceType, bool, constant, generic, int,
+    non_null, skip, u16, u32, u8, ◌⨾◌
+from RattleLanguage.Target use wasm_js
+from RattleLanguage.Types use scalar
+from RattleSep.Proofs.Ieee.Digits use size_exact
+from RattleWasm.Binary use Signed32, byte, more as another, positive, terminal64
+from RattleWasm.Module use context
+from RattleWasm.Typing use aligned, end, next as then, trap
+from RattleWasmOutput.Allocate use code as allocation-code, codec-map, padding
+from RattleWasmOutput.CompressBound use checked, from-entry, reduced, unary
+from RattleWasmOutput.Fill use order, order-fields-at, order-frame, order-values
 from RattleWasmOutput.Operators use
-    less-unsigned, less-word, more-word, wide-product, wide-sum, wrapping-difference,
-    wrapping-product, wrapping-word-difference, wrapping-word-sum
+    Checked, Counts, Stride, Width, added-unsigned, added-word, address-view, at-least-unsigned,
+    at-least-word, at-most-unsigned, at-most-word, bool-view, both, by-four, by-one, by-two,
+    combined, combined-word, difference-word, direct-place, divided-unsigned, divided-word,
+    equal-byte, equal-full, equal-half, equal-word, full, half, invert, leading, less-unsigned,
+    less-word, masked, masked-word, more-unsigned, more-word, multiplied-unsigned, multiplied-word,
+    numeric, octet, product-word, remainder-word, shift-left, shift-left32, shift-right,
+    shift-right32, size-signed, size-word, store-bool, store-number, subtracted-unsigned,
+    subtracted-word, sum-unsigned, sum-word, to-byte, to-half, to-size, to-u32, to-wide, toggled,
+    unequal-byte, unequal-signed, unequal-word, wide-more, wide-product, wide-quotient,
+    wide-remainder, wide-shift, wide-sum, wrapping-difference, wrapping-product,
+    wrapping-word-difference, wrapping-word-sum
+from RattleWasmOutput.Rules use
+    Builds, Case, Packing, PushesAll, ShiftGuard, aborts, added, address-word, advances, amount64,
+    assigns-wide, blocks, boolean, bytely, carry, casts, checks, checks-overflow, conds, converts,
+    copied, deeper, default-arm, done, doubleword, exits, extended, fetch-field, first-key,
+    flat-result, flipped, found, framed, get-field, guarded, guarded-compute, immediate, indexing,
+    keep-result, literal-array, literally, load-at, load-fields, loops, maps, measured, nested,
+    no-bytes, no-fetch, no-gets, no-keys, no-projections, no-sets, no-writes, none-pushed, nothing,
+    one-get, one-pushed, picks, place-one, product, project-result, put-byte, put-field,
+    put-reversed, reborrow, receives, replace-address, returns, returns-split, scalars, sets,
+    signed, slot, span, split-result, stop-fields, store-at, store-between, store-fields, switches,
+    test-arm, through, total, unary-op, unchanged, unguarded, unpacking, unrestricted, unwinds,
+    worded, wrapped
+from RattleWasmOutput.Runs use reserved-for
 from native.List use get_elem?, length, length-map, take, take-append-drop
+from native.Nat use pow-suc
+from std.Bool use false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some
-from std.Path use sym, ◌∙◌, ◌≡◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+pub gets-returns-then-width-eq0 {𝓁} : gets-returns-then-width-eq0-goal {𝓁}
+gets-returns-then-width-eq0 known = rw known.if-width-eq0.is no-gets
+
+pub gets-returns {𝓁} : gets-returns-goal {𝓁}
+gets-returns known =
+    let head : known.args.code.now ≡ 32 ∷ known.middle-bytes.result.now = grind_qf in
+    let width : known.args.width ≡ suc known.in_ok-checked_sub.field-0 = grind_qf in
+    rw (head, width) (one-get {mid = known.in_ok-tail.field-0.now} grind_qf grind_qf)
+
+pub places-returns-then-width-eq0 {𝓁} : places-returns-then-width-eq0-goal {𝓁}
+places-returns-then-width-eq0 known = rw known.if-width-eq0.is no-sets
+
+pub places-returns {𝓁} : places-returns-goal {𝓁}
+places-returns known =
+    let width : known.args.width ≡ suc known.in_ok-checked_sub.field-0 = grind_qf in
+    rw width (place-one {bytes = known.middle-bytes.result.now} grind_qf grind_qf)
+
+pub push-returns-in-Copy {𝓁} : push-returns-in-Copy-goal {𝓁}
+push-returns-in-Copy known =
+    let width : known.args.width ≡ suc (known.args.width - 1) = grind_qf in
+    rw (known.in-Copy.is, width) (copied grind_qf grind_qf)
+
+pub push-returns-in-U64 {𝓁} : push-returns-in-U64-goal {𝓁}
+push-returns-in-U64 w =
+    let number = w.signed64.ensures.value _ w.in_ok-signed64.is in
+    let head : w.args.code.now ≡ 66 ∷ w.middle-wide.result.now = grind_qf in
+    rw (head, w.if-width-ne1.is, w.in-Constant.is, w.in-Int.is, w.in-U64.is)
+      (doubleword (grind_qf number))
+
+pub push-returns-then-code-eq66 {𝓁} : push-returns-then-code-eq66-goal {𝓁}
+push-returns-then-code-eq66 w =
+    let number = w.signed64-else-shift-ge64.ensures.value _ w.in_ok-signed64-2.is in
+    let head : w.args.code.now ≡ 66 ∷ w.middle-amount.result.now = grind_qf in
+    rw (head, w.if-width-ne1.is, w.in-Constant-source.is, w.in-Int-source.is, w.in-I32.is)
+      (amount64 (grind_qf number) grind_qf)
+
+pub push-returns {𝓁} : push-returns-goal {𝓁}
+push-returns known =
+    let number = known.signed32-bits.ensures.value _ known.in_ok-bits.is in
+    let head : known.args.code.now ≡ 65 ∷ known.middle-bytes.result.now = grind_qf in
+    rw (head, known.if-width-ne1.is)
+      (elim known.after-match-source-3.branch [
+        | inl w ↦
+            rw (w.value-is, w.in-Constant-source-2.is, w.in-Usize.is, w.if-source-bits.is)
+              (worded number)
+        | inr (inl w) ↦
+            rw (w.value-is, w.in-Constant-source-3.is, w.in-Int-source-2.is, w.in-U32.is,
+                w.if-source-bits-in-U32.is)
+              (literally number)
+        | inr (inr (inl w)) ↦
+            rw (w.value-is, w.in-Constant-source-4.is, w.in-Unit.is, w.if-source-eq0.is)
+              (nothing (rw w.if-bits-eq0.is at number))
+        | inr (inr (inr (inl w))) ↦
+            rw (w.value-is, w.in-Constant-source-4.is, w.in-Int-source-3.is, w.in-I32-source.is,
+                w.if-source-bits-in-I32.is)
+              (signed number)
+        | inr (inr (inr (inr (inl w)))) ↦
+            rw (w.value-is, w.in-Constant-source-5.is, w.in-Int-source-4.is, w.in-U8.is,
+                w.if-source-bits-in-U8.is)
+              (bytely number grind_qf)
+        | inr (inr (inr (inr (inr (inl w))))) ↦
+            rw (w.value-is, w.in-Constant-source-6.is, w.in-Bool.is, w.if-source-bits-in-Bool.is)
+              (boolean number grind_qf)
+        | inr (inr (inr (inr (inr (inr w))))) ↦ rw w.value-is tt
+      ])
+
+pub push_all-returns-else-next {𝓁} : push_all-returns-else-next-goal {𝓁}
+push_all-returns-else-next known =
+    let args : known.args.operands ≡ [] = grind_qf in
+    let widths : known.args.widths.now ≡ [] = grind_qf in rw (args, widths) none-pushed
+
+pub push_all-returns {𝓁} : push_all-returns-goal {𝓁}
+push_all-returns known =
+    let args : known.args.operands ≡ known.in-Some.field-0 ∷ known.borrow-next.new = grind_qf in
+    let widths : known.args.widths.now ≡ known.in_ok-width.field-0.0.now
+          ∷ known.in_ok-width.field-0.1.now =
+      grind_qf in
+    rw (args, widths) (one-pushed {mid = known.in_ok-tail.field-0.now} grind_qf grind_qf)
+
+pub push_fields-returns-else-next {𝓁} : push_fields-returns-else-next-goal {𝓁}
+push_fields-returns-else-next known =
+    let empty : known.args.fields ≡ [] = grind_qf in
+    let vec : known.new.result ≡ [] = grind_qf in rw (empty, vec) (refl, none-pushed)
+
+pub push_fields-returns {𝓁} : push_fields-returns-goal {𝓁}
+push_fields-returns known =
+    let args : known.args.fields ≡ known.in-Some.field-0 ∷ known.borrow-next.new = grind_qf in
+    let fields = rw known.in_ok-more.is at known.push_fields-more.ensures.value in
+    let copied = equal_clones _ _ known.extend_from_slice.ensures.value.1 in
+    let vec : known.borrow-extend_from_slice.new ≡ known.after-match-field.width
+          ∷ known.in_ok-more.field-0.1 =
+      grind_qf copied in
+    rw (args, vec)
+      (grind_qf fields.0, one-pushed {mid = known.in_ok-mid.field-0.now} grind_qf fields.1)
+
+pub aggregate-returns-then-size-eq1 {𝓁} : aggregate-returns-then-size-eq1-goal {𝓁}
+aggregate-returns-then-size-eq1 known =
+    let vec : known.vec!from_array.result ≡ [ 1 ] = grind_qf in
+    rw (known.if-size-eq1.is, vec) (scalars omega, grind_qf)
+
+pub aggregate-returns-then-size-eq2 {𝓁} : aggregate-returns-then-size-eq2-goal {𝓁}
+aggregate-returns-then-size-eq2 known =
+    let vec : known.vec!from_array-then-size-eq2.result ≡ [ 1, 1 ] = grind_qf in
+    rw (known.if-size-eq2.is, vec) (scalars omega, grind_qf)
+
+pub aggregate-returns {𝓁} : aggregate-returns-goal {𝓁}
+aggregate-returns known =
+    let out = known.in_ok-width.field-0 in
+    let fields = rw known.in_ok-width.is at known.push_fields-width.ensures.value in
+    let eq : known.args.size ≡ total out.1 = grind_qf fields.0 in
+    rw eq (nested (grind_qf eq), fields.1)
+
+pub unpack-returns-else-statement {𝓁} : unpack-returns-else-statement-goal {𝓁}
+unpack-returns-else-statement w _ _ = stop-fields
+
+pub unpack-returns-then-dst-src {𝓁} : unpack-returns-then-dst-src-goal {𝓁}
+unpack-returns-then-dst-src w _ _ = stop-fields
+
+pub receive-returns {𝓁} : receive-returns-goal {𝓁}
+receive-returns w _ _ = keep-result
+
+pub receive-returns-then-width-eq4 {𝓁} : receive-returns-then-width-eq4-goal {𝓁}
+receive-returns-then-width-eq4 w ctx layouts =
+    let result = rw w.in_ok-unpack.is at w.unpack.ensures.value in
+    rw w.if-width-eq4.is (split-result (result ctx layouts))
+
+pub composition-returns-in-Function {𝓁} : composition-returns-in-Function-goal {𝓁}
+composition-returns-in-Function w d ctx m platform st p n q k built ready =
+    let take = rw w.in_ok-rest.is at w.receive-rest.ensures.value in
+    let next = rw w.in_ok-segment-3.is at w.segment-in-Function.ensures.value in
+    let target = w.in_ok-target.field-0.now in
+    let index = w.in_ok-index.field-0.0 in
+    let id : w.in-Function.field-0 ≡ target.id = grind_qf in
+    rw (w.in-Call.is, w.in-Function.is, id)
+      (receives {sizes = target.sizes.now} {index = index} {width = target.width}
+        {ib = index ∷ w.middle-after.result.now} {tb = w.middle-after.result.now}
+        {after = w.in_ok-placed.field-0.now} {tail = w.in_ok-rest.field-0.1.now} grind_qf
+        (byte grind_qf) grind_qf grind_qf grind_qf (represented target,
+          resolved w.args.item target d ctx (map generic_arg_of w.in-Function.field-1) built
+            grind_qf,
+          (target, grind_qf, refl, refl, refl))
+        (grind_qf (take ctx ready.1)) (next d ctx m platform st p n q k built ready))
+
+pub composition-returns-in-Copy {𝓁} : composition-returns-in-Copy-goal {𝓁}
+composition-returns-in-Copy w d ctx m platform st p n q k built ready =
+    let split : body_of w.args.body ≡ statement_of w.in-Some.field-0 ⨾ body_of w.borrow-next.new =
+      grind_qf in
+    let zero-debt : w.args.debt ≡ 0 = grind_qf in
+    rw (zero-debt, w.in-Assign.is, w.in-Construct.is, w.if-first-eq0.is, split, w.in-Return.is,
+        w.in-Copy.is, w.if-src-to.is)
+      (returns-split {bytes = w.in_ok-sizes.field-0.1.now} {after = w.in_ok-after.field-0.now}
+        {junk = w.middle-junk.result.now} w.if-width-eq4.is grind_qf grind_qf grind_qf grind_qf
+        grind_qf grind_qf)
+
+pub unpack-returns {𝓁} : unpack-returns-goal {𝓁}
+unpack-returns w ctx layouts =
+    let next = rw w.in_ok-unpack-2.is at w.unpack-2.ensures.value in
+    let split : body_of w.args.body
+        ≡ statement_of w.in-Some-statement.field-0 ⨾ body_of w.borrow-next.new =
+      grind_qf in
+    rw (split, w.in-Assign.is, w.in-Extract.is, w.in-Copy.is, w.if-from-src.is,
+        w.if-statement-eq0.is)
+      (get-field {mid = w.in_ok-mid.field-0.now} {after = w.in_ok-after.field-0.now} w.if-dst-src.is
+        grind_qf grind_qf grind_qf grind_qf grind_qf (next ctx layouts))
+
+pub composition-returns-then-first-eq0 {𝓁} : composition-returns-then-first-eq0-goal {𝓁}
+composition-returns-then-first-eq0 w d ctx m platform st p n q k built ready =
+    let take = rw w.in_ok-left-2.is at w.unpack-left.ensures.value in
+    let next = rw w.in_ok-segment-2.is at w.segment-then-first-eq0.ensures.value in
+    let fields = rw w.in_ok-sizes.is at w.aggregate-sizes.ensures.value in
+    rw (w.in-Assign.is, w.in-Construct.is, w.if-first-eq0.is)
+      (unpacking {after = w.in_ok-after.field-0.now} {tail = w.in_ok-left-2.field-0.1.now} fields.0
+        fields.1 grind_qf grind_qf grind_qf (grind_qf (take ctx ready.1))
+        (next d ctx m platform st p n q k built ready))
+
+pub widened-returns {𝓁} : widened-returns-goal {𝓁}
+widened-returns known = elim known.after-match.branch [
+  | inl w ↦
+      rw (w.value-is, w.in-Add.is, w.in-Strict.is)
+        (elim w.after-match-in-Strict.branch [
+          | inl x ↦ rw x.in-Usize.is (_, added-word)
+          | inr x ↦ rw (x.in-Int.is, x.in-U32.is) (_, added-unsigned)
+        ])
+  | inr (inl w) ↦
+      rw (w.value-is, w.in-Sub.is, w.in-Strict-2.is)
+        (elim w.after-match-in-Strict-2.branch [
+          | inl x ↦ rw x.in-Usize-2.is (_, subtracted-word)
+          | inr x ↦ rw (x.in-Int-2.is, x.in-U32-2.is) (_, subtracted-unsigned)
+        ])
+  | inr (inr (inl w)) ↦
+      rw (w.value-is, w.in-Mul.is, w.in-Strict-3.is)
+        (elim w.after-match-in-Strict-3.branch [
+          | inl x ↦ rw x.in-Usize-3.is (_, multiplied-word)
+          | inr x ↦ rw (x.in-Int-3.is, x.in-U32-3.is) (_, multiplied-unsigned)
+        ])
+  | inr (inr (inr w)) ↦ rw w.value-is tt
+]
+
+pub stride-returns {𝓁} : stride-returns-goal {𝓁}
+stride-returns known = elim known.after-match.branch [
+  | inl w ↦
+      let code : known.args.code.now ≡ 106 ∷ w.middle-tail.result.now = grind_qf in
+      rw (w.value-is, w.in-U8.is, code) (1, by-one)
+  | inr (inl w) ↦
+      let code : known.args.code.now ≡ 65 ∷ 1 ∷ 116 ∷ 106 ∷ w.middle-tail-then-eq106.result.now =
+        grind_qf in
+      rw (w.value-is, w.in-U16.is, code) (2, by-two)
+  | inr (inr (inl w)) ↦
+      let code : known.args.code.now ≡ 65 ∷ 2 ∷ 116 ∷ 106 ∷ w.middle-tail-then-eq106-2.result.now =
+        grind_qf in
+      rw (w.value-is, w.in-U32.is, code) (4, by-four)
+  | inr (inr (inr w)) ↦ rw w.value-is tt
+]
+
+pub word-returns-then-len-eq0 {𝓁} : word-returns-then-len-eq0-goal {𝓁}
+word-returns-then-len-eq0 w =
+    let empty : w.in-AddressOf.field-0.projections ≡ [] = grind_qf in
+    rw (w.in-AddressOf.is, empty, w.in-Copy-pointer.is) λ d ctx built. reborrow grind_qf
+
+counts : Counts
+counts zero _ = refl
+counts (suc n) fits =
+    let high = highest_place 32 (suc n) omega fits in
+    let place = 32 - 1 - leading_zeros 32 (suc n) in
+    let digits = size_exact (suc n) place high.1.0 (rw (pow-suc 2 place) high.1.1) in
+    rw digits (omega only high.0)
+
+pub word-returns-then-mid-eq11 {𝓁} : word-returns-then-mid-eq11-goal {𝓁}
+word-returns-then-mid-eq11 w =
+    rw (w.in-Cast.is, w.in-Int.is, w.in-U32.is)
+      λ d ctx built. converts to-u32 grind_qf (
+        wrapped {c = context [] unary []} {ls' = []} {mid = w.middle-again.result.now}
+          (then trap end) grind_qf)
+
+pub word-returns {𝓁} : word-returns-goal {𝓁}
+word-returns known = elim known.after-match-value.branch [
+  | inl w ↦
+      let args : w.in-Intrinsic.field-1 ≡ [ w.in_ok-next.field-0 ] = grind_qf in
+      rw (w.value-2-is, w.in-Intrinsic.is, w.in-Addr.is, args, w.in-Copy.is)
+        λ d ctx built. address-word grind_qf
+  | inr (inl w) ↦
+      let args : w.in-Intrinsic.field-1 ≡ [ w.in_ok-next-2.field-0, w.in_ok-next-3.field-0 ] =
+        grind_qf in
+      rw (w.value-2-is, w.in-Intrinsic.is, w.in-WithAddr.is, args, w.in-Copy-next.is,
+          w.in-Copy-next-2.is)
+        λ d ctx built. replace-address grind_qf
+  | inr (inr (inl w)) ↦
+      let head : known.args.code.now ≡ 65 ∷ w.element-code-2.value ∷ w.middle-tail.result.now =
+        grind_qf in
+      rw (w.value-2-is, w.in-SizeOf.is, w.in-Term.is, head)
+        λ d ctx built.
+          let finds = tracked known.args.item d ctx built w.in-Term.field-0 in
+          elim w.match-size.branch [
+            | inl size ↦
+                let found = finds (Argument.«Type» (Ty.Int IntTy.U8)) (λ _ _. refl) grind_qf in
+                rw size.in_1.is (
+                  measured {own = scalar (int u8)} {layout = int_layout wasm_js u8} (rw found refl)
+                    (λ aimed. rw aimed refl) omega (positive omega omega λ e. absurd omega))
+            | inr (inl size) ↦
+                let found = finds (Argument.«Type» (Ty.Int IntTy.U16)) (λ _ _. refl) grind_qf in
+                rw size.in_2.is (
+                  measured {own = scalar (int u16)} {layout = int_layout wasm_js u16}
+                    (rw found refl) (λ aimed. rw aimed refl) omega
+                    (positive omega omega λ e. absurd omega))
+            | inr (inr size) ↦
+                let found = finds (Argument.«Type» (Ty.Int IntTy.U32)) (λ _ _. refl) grind_qf in
+                rw size.in_4.is (
+                  measured {own = scalar (int u32)} {layout = int_layout wasm_js u32}
+                    (rw found refl) (λ aimed. rw aimed refl) omega
+                    (positive omega omega λ e. absurd omega))
+          ]
+  | inr (inr (inr (inl w))) ↦
+      rw (w.value-2-is, w.in-Cast.is, w.in-Usize.is)
+        λ d ctx built. converts to-size grind_qf unchanged
+  | inr (inr (inr (inr (inl w)))) ↦
+      rw (w.value-2-is, w.in-Cast.is, w.in-Int.is, w.in-U32.is) λ d ctx built. casts grind_qf
+  | inr (inr (inr (inr (inr (inl w))))) ↦
+      rw (w.value-2-is, w.in-Cast.is, w.in-Int.is, w.in-U64.is)
+        λ d ctx built. converts to-wide grind_qf extended
+  | inr (inr (inr (inr (inr (inr later))))) ↦ elim later [
+    | inl w ↦
+        rw (w.value-2-is, w.in-Cast.is, w.in-Int.is, w.in-U16.is)
+          λ d ctx built. converts to-half grind_qf (
+            guarded {c = context [] unary []} {ls' = []} {mid = w.middle-mid.result.now} padding
+              (then trap end) grind_qf)
+    | inr (inl w) ↦
+        rw (w.value-2-is, w.in-Cast.is, w.in-Int.is, w.in-U8.is)
+          λ d ctx built. converts to-byte grind_qf (
+            guarded {c = context [] unary []} {ls' = []}
+              {mid = w.middle-mid-then-push-eq11.result.now}
+              (another {byte = 255} {high = 1} omega omega omega (positive omega omega λ e. omega))
+              (then trap end) grind_qf)
+    | inr (inr (inl w)) ↦
+        rw (w.value-2-is, w.in-Cast.is, w.in-Usize-value.is, w.in-Int-value.is, w.in-I32.is)
+          λ d ctx built. converts size-signed grind_qf (
+            guarded {c = context [] unary []} {ls' = []}
+              {mid = w.middle-mid-then-push-eq11-2.result.now}
+              (another {byte = 255} {high = 16777215} omega omega omega (
+                another {byte = 255} {high = 131071} omega omega omega (
+                  another {byte = 255} {high = 1023} omega omega omega (
+                    another {byte = 255} {high = 7} omega omega omega
+                      (positive omega omega λ e. omega)))))
+              (then trap end) grind_qf)
+    | inr (inr (inr (inl w))) ↦
+        let projections : w.in-AddressOf.field-0.projections ≡ [ w.in_ok-next-4.field-0 ] =
+          grind_qf in
+        let stride = rw w.in_ok-stride.is at w.stride.ensures.value in
+        rw (w.value-2-is, w.in-AddressOf.is, projections, w.in-Further.is, w.in-Copy-pointer.is,
+            w.in-Int-ty.is)
+          λ d ctx built. advances {mid = w.in_ok-rest.field-0.now} grind_qf grind_qf stride.1
+    | inr (inr (inr (inr (inl w)))) ↦
+        rw (w.value-2-is, w.in-Unary.is, w.in-LeadingZeros.is, w.in-Usize-value-2.is)
+          λ d ctx built. unary-op (leading counts) grind_qf
+    | inr (inr (inr (inr (inr (inl w))))) ↦
+        rw (w.value-2-is, w.in-Unary.is, w.in-Not.is, w.in-Bool.is)
+          λ d ctx built. unary-op invert grind_qf
+    | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+        rw (w.value-2-is, w.in-Unary.is, w.in-Not.is, w.in-Usize-value-3.is)
+          λ d ctx built. flipped grind_qf
+    | inr (inr (inr (inr (inr (inr (inr w)))))) ↦ rw w.value-2-is tt
+  ]
+]
+
+pub direct-returns-in-Gt {𝓁} : direct-returns-in-Gt-goal {𝓁}
+direct-returns-in-Gt w = rw (w.in-Gt.is, w.in-Int.is, w.in-U32.is) more-unsigned
+
+pub direct-returns-in-Lt {𝓁} : direct-returns-in-Lt-goal {𝓁}
+direct-returns-in-Lt w = rw (w.in-Lt.is, w.in-Int.is, w.in-U32.is) less-unsigned
+
+pub direct-returns-in-Ge {𝓁} : direct-returns-in-Ge-goal {𝓁}
+direct-returns-in-Ge w = rw (w.in-Ge.is, w.in-Int.is, w.in-U32.is) at-least-unsigned
+
+pub direct-returns-in-Le {𝓁} : direct-returns-in-Le-goal {𝓁}
+direct-returns-in-Le w = rw (w.in-Le.is, w.in-Int.is, w.in-U32.is) at-most-unsigned
+
+pub direct-returns-then-not-matches {𝓁} : direct-returns-then-not-matches-goal {𝓁}
+direct-returns-then-not-matches w =
+    rw (w.in-Add.is, w.in-Strict.is, w.in-Int.is, w.in-U32.is) sum-unsigned
+
+pub direct-returns {𝓁} : direct-returns-goal {𝓁}
+direct-returns known = elim known.after-match.branch [
+  | inl w ↦ rw (w.value-is, w.in-Eq.is, w.in-Usize.is) equal-word
+  | inr (inl w) ↦ rw (w.value-is, w.in-Div.is, w.in-Strict-2.is, w.in-Usize-2.is) divided-word
+  | inr (inr (inl w)) ↦
+      rw (w.value-is, w.in-Div.is, w.in-Strict-2.is, w.in-Int-2.is, w.in-U32-2.is) divided-unsigned
+  | inr (inr (inr (inl w))) ↦ rw (w.value-is, w.in-Lt-2.is, w.in-Usize-3.is) less-word
+  | inr (inr (inr (inr (inl w)))) ↦ rw (w.value-is, w.in-Gt-2.is, w.in-Usize-4.is) more-word
+  | inr (inr (inr (inr (inr (inl w))))) ↦
+      rw (w.value-is, w.in-Le-2.is, w.in-Usize-5.is) at-most-word
+  | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+      rw (w.value-is, w.in-Sub.is, w.in-Strict-3.is, w.in-Usize-6.is) difference-word
+  | inr (inr (inr (inr (inr (inr (inr (inl w))))))) ↦
+      rw (w.value-is, w.in-Add-2.is, w.in-Strict-4.is, w.in-Usize-7.is) sum-word
+  | inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))) ↦
+      rw (w.value-is, w.in-BitAnd.is, w.in-Int-3.is, w.in-U32-3.is) masked
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))) ↦
+      rw (w.value-is, w.in-BitAnd.is, w.in-Usize-8.is) masked-word
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))) ↦
+      rw (w.value-is, w.in-Shl.is, w.in-Strict-5.is, w.in-Usize-9.is) shift-left
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr later)))))))))) ↦ elim later [
+    | inl w ↦
+        rw (w.value-is, w.in-Shl.is, w.in-Strict-5.is, w.in-Int-4.is, w.in-U32-4.is) shift-left32
+    | inr (inl w) ↦ rw (w.value-is, w.in-Shr.is, w.in-Strict-6.is, w.in-Usize-10.is) shift-right
+    | inr (inr (inl w)) ↦
+        rw (w.value-is, w.in-Shr.is, w.in-Strict-6.is, w.in-Int-5.is, w.in-U32-5.is) shift-right32
+    | inr (inr (inr (inl w))) ↦
+        rw (w.value-is, w.in-BitOr.is, w.in-Int-6.is, w.in-U32-6.is) combined
+    | inr (inr (inr (inr (inl w)))) ↦ rw (w.value-is, w.in-BitOr.is, w.in-Usize-11.is) combined-word
+    | inr (inr (inr (inr (inr (inl w))))) ↦
+        rw (w.value-is, w.in-Rem.is, w.in-Strict-7.is, w.in-Usize-12.is) remainder-word
+    | inr (inr (inr (inr (inr (inr more))))) ↦ elim more [
+      | inl w ↦ rw (w.value-is, w.in-Ge-2.is, w.in-Usize-13.is) at-least-word
+      | inr (inl w) ↦ rw (w.value-is, w.in-Eq-2.is, w.in-Int-7.is, w.in-U8.is) equal-byte
+      | inr (inr (inl w)) ↦ rw (w.value-is, w.in-Eq-2.is, w.in-Int-7.is, w.in-U16.is) equal-half
+      | inr (inr (inr (inl w))) ↦
+          rw (w.value-is, w.in-Eq-2.is, w.in-Int-7.is, w.in-U32-7.is) equal-full
+      | inr (inr (inr (inr (inl w)))) ↦
+          rw (w.value-is, w.in-BitXor.is, w.in-Int-8.is, w.in-U32-8.is) toggled
+      | inr (inr (inr (inr (inr (inl w))))) ↦
+          rw (w.value-is, w.in-Mul.is, w.in-Strict-8.is, w.in-Usize-14.is) product-word
+      | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+          rw (w.value-is, w.in-BitAnd-2.is, w.in-Bool.is) both
+      | inr (inr (inr (inr (inr (inr (inr more)))))) ↦ elim more [
+        | inl w ↦ rw (w.value-is, w.in-Gt-3.is, w.in-Int-9.is, w.in-U64.is) wide-more
+        | inr (inl w) ↦
+            rw (w.value-is, w.in-Div-2.is, w.in-Strict-9.is, w.in-Int-10.is, w.in-U64-2.is)
+              wide-quotient
+        | inr (inr (inl w)) ↦
+            rw (w.value-is, w.in-Rem-2.is, w.in-Strict-10.is, w.in-Int-11.is, w.in-U64-3.is)
+              wide-remainder
+        | inr (inr (inr (inl w))) ↦
+            rw (w.value-is, w.in-Shl-2.is, w.in-Strict-11.is, w.in-Int-12.is, w.in-U64-4.is)
+              wide-shift
+        | inr (inr (inr (inr (inl w)))) ↦ rw (w.value-is, w.in-Ne.is, w.in-Usize-15.is) unequal-word
+        | inr (inr (inr (inr (inr (inl w))))) ↦
+            rw (w.value-is, w.in-Ne.is, w.in-Int-13.is, w.in-I32.is) unequal-signed
+        | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+            rw (w.value-is, w.in-Ne.is, w.in-Int-13.is, w.in-U8-2.is) unequal-byte
+        | inr (inr (inr (inr (inr (inr (inr w)))))) ↦ rw w.value-is tt
+      ]
+    ]
+  ]
+]
+
+pub shift_guard-returns {𝓁} : shift_guard-returns-goal {𝓁}
+shift_guard-returns known = elim known.after-match.branch [
+  | inl w ↦ rw w.value-is (
+      guarded {c = context [] unary []} {ls' = []}
+        (elim w.after-match-2.branch [ inl x ↦ inl grind_qf | inr x ↦ inr grind_qf ])
+        (elim w.after-match-in-Strict.branch [ inl x ↦ inl grind_qf | inr x ↦ inr grind_qf ])
+        grind_qf (then trap end))
+  | inr w ↦ rw w.value-is unguarded
+]
+
+no-prefix :
+    {op : BinaryOp} {ty : SourceType} {lay start code : List ℕ} {right : Operand} {opcode : ℕ}
+    {f : ℕ → ℕ → ℕ} {wide : ℕ → ℕ}
+    → Checked op ty opcode 173 wide f
+    → ShiftGuard lay right op ty start code
+    → start ≡ code
+no-prefix _ unguarded = refl
+no-prefix added-word (guarded op _ _ _) = grind op
+no-prefix subtracted-word (guarded op _ _ _) = grind op
+no-prefix multiplied-word (guarded op _ _ _) = grind op
+no-prefix added-unsigned (guarded op _ _ _) = grind op
+no-prefix subtracted-unsigned (guarded op _ _ _) = grind op
+no-prefix multiplied-unsigned (guarded op _ _ _) = grind op
+
+pub arithmetic_line-returns-in-Some {𝓁} : arithmetic_line-returns-in-Some-goal {𝓁}
+arithmetic_line-returns-in-Some w =
+    let bytes = w.middle-set.result.now in
+    λ more rest scopes debt next d ctx m platform st p n q k built ready.
+      guarded-compute {opcode = w.in-Some.field-0} {code = w.in_ok-left_code.field-0.now}
+        {mid = w.in_ok-right_code.field-0.now} {bytes = bytes} grind_qf grind_qf grind_qf grind_qf
+        grind_qf grind_qf grind_qf (next d ctx m platform st p n q k built ready)
+
+pub product_line-returns {𝓁} : product_line-returns-goal {𝓁}
+product_line-returns w =
+    let index = w.unsigned.ensures.value _ w.in_ok-unsigned.is in
+    let typed = rw w.in_ok-end.is at w.check_arm-end.ensures.value in
+    λ more rest scopes debt next d ctx m platform st p n q k built ready.
+      checks-overflow {scratch = w.in_ok-unsigned.field-0} {tb = w.middle-target.result.now}
+        (product {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+          {ls' = labels-of (outer-labels 0) w.args.results.now} {mid = w.in_ok-mid.field-0.now}
+          {save = w.middle-save.result.now} {again = w.borrow-unsigned.new.now}
+          {inside = w.middle-inside.result.now} {divisor = w.in_ok-divisor.field-0.now}
+          {dividend = w.middle-dividend.result.now} {after = w.middle-get.result.now} grind_qf
+          grind_qf index grind_qf (grind_qf typed) grind_qf grind_qf grind_qf grind_qf)
+        grind_qf grind_qf grind_qf grind_qf grind_qf (next d ctx m platform st p n q k built ready)
+
+pub arithmetic_line-returns-in-U64 {𝓁} : arithmetic_line-returns-in-U64-goal {𝓁}
+arithmetic_line-returns-in-U64 w =
+    rw (w.in-Mul.is, w.in-Strict.is, w.in-Int.is, w.in-U64.is) grind_qf
+
+pub arithmetic_line-returns-in-U64-2 {𝓁} : arithmetic_line-returns-in-U64-2-goal {𝓁}
+arithmetic_line-returns-in-U64-2 w =
+    let index = w.unsigned.ensures.value _ w.in_ok-unsigned.is in
+    rw (w.in-Add.is, w.in-Strict-2.is, w.in-Int-2.is, w.in-U64-2.is)
+      λ more rest scopes debt next d ctx m platform st p n q k built ready.
+        checks-overflow {scratch = w.in_ok-unsigned.field-0} {tb = w.middle-set_out.result.now}
+          (carry {c = context [] unary []} {ls' = []} {mid = w.in_ok-mid.field-0.now}
+            {w1 = w.middle-bytes.result.now} {again-left = w.borrow-unsigned.new.now}
+            {w2 = w.middle-get.result.now} grind_qf grind_qf index grind_qf (then trap end)
+            grind_qf)
+          grind_qf grind_qf grind_qf grind_qf grind_qf
+          (next d ctx m platform st p n q k built ready)
+
+pub arithmetic_line-returns {𝓁} : arithmetic_line-returns-goal {𝓁}
+arithmetic_line-returns w =
+    let right = w.middle-mid.result.now in
+    let wide : (f : ℕ → ℕ → ℕ) × Checked (binary_op_of w.args.op) (ty_of w.args.ty)
+          w.in_ok-opcode.field-0 173 (λ n. n) f =
+      grind_qf in
+    let scratch = w.in_ok-unsigned-2.field-0 in
+    let prefix : w.args.code.now ≡ w.in_ok-left_code.field-0.now =
+      no-prefix {lay = w.args.item.locals.now} {right = operand_of w.args.right} wide.1 grind_qf in
+    let index = w.unsigned-2.ensures.value _ w.in_ok-unsigned-2.is in
+    λ more rest scopes debt next d ctx m platform st p n q k built ready.
+      checks {c = context [] unary []} {ls' = []} {scratch = scratch} {m1 = right}
+        {w1 = w.middle-saved.result.now} {w2 = w.middle-second.result.now}
+        {w3 = w.middle-third.result.now} {tb = w.middle-target.result.now} wide.1 grind_qf grind_qf
+        (grind_qf index) grind_qf (then trap end) grind_qf grind_qf grind_qf grind_qf grind_qf
+        grind_qf (next d ctx m platform st p n q k built ready)
+
+pub array_index-returns {𝓁} : array_index-returns-goal {𝓁}
+array_index-returns w more rest scopes debt onward d ctx m platform st p n q k built ready =
+    let path : w.args.place.projections ≡ [ w.in_ok-next.field-0 ] = grind_qf in
+    let included = rw w.in_ok-member.is at w.member.ensures.value in
+    let ok = included ctx ready.1 in
+    let typed = rw w.in_ok-end.is at w.check_arm-end.ensures.value in
+    let after = w.middle-after.result.now in
+    let bytes = w.middle-bytes.result.now in
+    rw (path, w.in-Term.is, w.in-Copy.is, w.in-Element.is, w.in-Copy-next.is)
+      (sets
+        (indexing {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+          {ls' = labels-of (outer-labels 0) w.args.results.now} {mid = w.in_ok-mid.field-0.now}
+          {cb = 19 ∷ 79 ∷ 4 ∷ 64 ∷ 0 ∷ 11 ∷ after} {again = after} {rest = 33 ∷ bytes} ok.0 ok.1.1
+          order-fields-at grind_qf grind_qf (positive omega omega λ e. absurd omega)
+          (grind_qf typed) grind_qf)
+        grind_qf grind_qf grind_qf (onward d ctx m platform st p n q k built ready))
+
+pub line-returns {𝓁} : line-returns-goal {𝓁}
+line-returns known = elim known.after-match-first.branch [
+  | inl w ↦
+      rw (w.value-is, w.in-Assign.is, w.in-Operand.is)
+        λ more rest scopes debt next d ctx m platform st p n q k built ready.
+          assigns-wide {width = span known.args.item.locals.now w.in-Assign.field-0}
+            {bytes = w.in_ok-tail.field-0.now} grind_qf grind_qf refl grind_qf
+            (next d ctx m platform st p n q k built ready)
+  | inr (inl w) ↦ rw (w.value-is, w.in-Assign.is, w.in-Binary.is) grind_qf
+  | inr (inr (inl w)) ↦
+      let lay = known.args.item.locals.now in
+      let head : known.args.code.now ≡ 32 ∷ w.middle-get.result.now = grind_qf in
+      rw (w.value-is, w.in-Assign.is, w.in-Extract.is, w.in-Copy.is, head)
+        λ more rest scopes debt next d ctx m platform st p n q k built ready.
+          sets {bytes = w.middle-set.result.now} (picks grind_qf grind_qf grind_qf) grind_qf
+            grind_qf grind_qf (next d ctx m platform st p n q k built ready)
+  | inr (inr (inr (inl w))) ↦
+      let lay = known.args.item.locals.now in
+      let bytes = slot lay w.in-Assign.field-0 ∷ w.middle-remaining.result.now in
+      let source : slot lay w.in-Copy-next.field-0 ≡ 6 = grind_qf in
+      let args : w.in-Intrinsic.field-1 ≡ [ w.in_ok-next.field-0 ] = grind_qf in
+      let head : known.args.code.now ≡ allocation-code [ 32, 6 ] [ 26 ] (33 ∷ bytes) = grind_qf in
+      rw (w.value-is, w.in-Assign.is, w.in-Intrinsic.is, w.in-MapPages.is, args, w.in-Copy-next.is,
+          head)
+        λ more rest scopes debt next d ctx m platform st p n q k built ready.
+          maps {tb = bytes}
+            (rw source (
+              codec-map {m = m} {platform = platform} {initial = st} {p = p} {n = n} {q = q} {k = k}
+                {lay = lay} {count = length known.args.locals.now} {tail = 33 ∷ bytes} ready.0
+                grind_qf grind_qf))
+            grind_qf (byte grind_qf) grind_qf grind_qf
+            (next d ctx m platform st p n q k built ready)
+  | inr (inr (inr (inr (inl w)))) ↦ rw (w.value-is, w.in-Assign.is, w.in-AddressOf.is) grind_qf
+  | inr (inr (inr (inr (inr (inl w))))) ↦
+      let bytes = w.middle-bytes.result.now in
+      let step : Word known.args.item (rvalue_of w.in-Assign-first.field-1) known.args.code.now
+          (33 ∷ bytes) =
+        grind_qf in
+      rw (w.value-is, w.in-Assign-first.is)
+        λ more rest scopes debt next d ctx m platform st p n q k built ready.
+          sets (step d ctx built) grind_qf grind_qf grind_qf
+            (next d ctx m platform st p n q k built ready)
+  | inr (inr (inr (inr (inr (inr w))))) ↦ rw w.value-is tt
+]
+
+pub access-returns {𝓁} : access-returns-goal {𝓁}
+access-returns known = elim known.after-match-ty.branch [
+  | inl w ↦ rw (w.value-is, w.in-Int.is, w.in-U8.is) (u8, 0, octet)
+  | inr (inl w) ↦ rw (w.value-is, w.in-Int.is, w.in-U16.is) (u16, 1, half)
+  | inr (inr (inl w)) ↦ rw w.value-is (elim w.after-match-ty-2.branch [
+    | inl x ↦ rw (x.in-Int-ty.is, x.in-U32.is) (u32, 2, full)
+    | inr x ↦ rw x.in-Usize.is (u32, 2, size-word)
+  ])
+  | inr (inr (inr w)) ↦ rw w.value-is tt
+]
+
+pub address-returns {𝓁} : address-returns-goal {𝓁}
+address-returns w =
+    let empty : w.args.place.projections ≡ [] = grind_qf in
+    let width = rw w.in_ok-get.is at w.access-get.ensures.value in
+    rw empty (ty_of w.args.place.ty, width.0, width.1, 0, width.2, immediate grind_qf,
+      scalar (int width.0), numeric, λ _. store-number,
+      λ ctx _. direct-place {ctx = ctx} {src = operand_of w.args.place.pointer} width.2)
+
+pub address-returns-in-Some {𝓁} : address-returns-in-Some-goal {𝓁}
+address-returns-in-Some w =
+    let index = w.in-Field.field-1 in
+    let offset = w.element-tail-3.value in
+    let bound : offset < 64 = grind_qf in
+    let path : w.args.place.projections ≡ [ Projection.Field 0 index ] = grind_qf in
+    let included = rw w.in-Some-member.is at w.member.ensures.value in
+    rw (path, w.in-Term.is) (int u8, u8, 0, offset, octet,
+        added {bytes = offset ∷ 106 ∷ w.middle-rest.result.now} grind_qf
+          (positive omega bound λ e. absurd omega),
+        scalar bool, bool-view, λ _. store-bool,
+        λ ctx layouts _. included ctx layouts (operand_of w.args.place.pointer))
+
+pub address-returns-in-Some-2 {𝓁} : address-returns-in-Some-2-goal {𝓁}
+address-returns-in-Some-2 w =
+    let index = w.in-Field.field-1 in
+    let offset = w.element-tail-3.value in
+    let bound : offset < 64 = grind_qf in
+    let path : w.args.place.projections ≡ [ Projection.Field 0 index ] = grind_qf in
+    let included = rw w.in-Some-member-2.is at w.member-then-not-store.ensures.value in
+    rw (path, w.in-Term.is) (int u32, u32, 2, offset, full,
+        added {bytes = offset ∷ 106 ∷ w.middle-rest.result.now} grind_qf
+          (positive omega bound λ e. absurd omega),
+        scalar non_null, address-view, λ st. absurd (grind_qf st),
+        λ ctx layouts _. included ctx layouts (operand_of w.args.place.pointer))
+
+pub address-returns-in-Some-3 {𝓁} : address-returns-in-Some-3-goal {𝓁}
+address-returns-in-Some-3 w =
+    let root = w.in-Term.field-0 in
+    let index = w.in-Field.field-1 in
+    let offset = w.element-tail-3.value in
+    let bound : offset < 64 = grind_qf in
+    let part = w.in_ok-part.field-0 in
+    let parsed = rw w.in_ok-part.is at w.field_part-part.ensures.value in
+    let path : w.args.place.projections ≡ Projection.Field 0 index ∷ path_of part = grind_qf in
+    let included = rw w.in_ok-member.is at w.member-in-Some.ensures.value in
+    rw (path, w.in-Term.is) (int u32, u32, 2, offset, full,
+        added {bytes = offset ∷ 106 ∷ w.middle-rest.result.now} grind_qf
+          (positive omega bound λ e. absurd omega),
+        field_type part, field-view part parsed.2, λ st. rw (parsed.1 st) store-number,
+        λ ctx layouts _.
+          as-word ctx root index part offset parsed.2 (included ctx layouts)
+            (operand_of w.args.place.pointer))
+
+pub gather-returns-then-count-eq0 {𝓁} : gather-returns-then-count-eq0-goal {𝓁}
+gather-returns-then-count-eq0 w = rw w.if-count-eq0.is no-fetch
+
+pub gather-returns {𝓁} : gather-returns-goal {𝓁}
+gather-returns w =
+    let count : w.args.count ≡ suc (w.args.count - 1) = grind_qf in
+    let tail = w.middle-rest.result.now in
+    let bound = w.if-offset-ge128.is in
+    let next = rw w.in_ok-gather.is at w.gather.ensures.value in
+    rw count (
+      fetch-field {ab = 0 ∷ (0 + w.args.offset) ∷ tail} {mid = tail} grind_qf
+        (aligned (byte omega) omega omega (terminal64 omega (omega bound) λ e. absurd omega)
+          (omega bound))
+        (grind_qf next))
+
+pub slice_load-returns-then-len-eq0 {𝓁} : slice_load-returns-then-len-eq0-goal {𝓁}
+slice_load-returns-then-len-eq0 w more rest scopes debt onward d ctx m platform st p n q k built
+      ready =
+    let path : w.args.place.projections ≡ [] = grind_qf in
+    let included = rw w.in_ok-member.is at w.member.ensures.value in
+    let fetches = rw w.in_ok-rest.is at w.gather-rest.ensures.value in
+    rw (path, w.in-Term.is)
+      (load-fields {off = 0} {source = operand_of w.args.place.pointer}
+        {positions = [ 0, 4, 8, 12, 16, 20 ]} {after = w.in_ok-rest.field-0.now} tt
+        (included ctx ready.1 (operand_of w.args.place.pointer)) fetches grind_qf grind_qf grind_qf
+        (onward d ctx m platform st p n q k built ready))
+
+pub slice_load-returns {𝓁} : slice_load-returns-goal {𝓁}
+slice_load-returns w more rest scopes debt onward d ctx m platform st p n q k built ready =
+    let offset = w.element-value-3.value in
+    let bound : offset + 4 < 128 = grind_qf in
+    let path : w.args.place.projections ≡ [ Projection.Field 0 w.in-Field.field-1 ] = grind_qf in
+    let included = rw w.in_ok-member-2.is at w.member-2.ensures.value in
+    let mid = w.middle-mid.result.now in
+    let after = w.middle-after.result.now in
+    rw (path, w.in-Term.is)
+      (load-fields {off = offset} {source = operand_of w.args.place.pointer} {positions = [ 0, 4 ]}
+        {after = after} tt (included ctx ready.1 (operand_of w.args.place.pointer))
+        (fetch-field {ab = 0 ∷ (offset + 0) ∷ mid} {mid = mid} grind_qf
+          (aligned (byte omega) omega omega (terminal64 omega (omega bound) λ last. absurd omega)
+            (omega bound))
+          (fetch-field {ab = 0 ∷ (offset + 4) ∷ after} {mid = after} grind_qf
+            (aligned (byte omega) omega omega (terminal64 omega bound λ last. absurd omega)
+              (omega bound))
+            no-fetch))
+        grind_qf grind_qf grind_qf (onward d ctx m platform st p n q k built ready))
+
+reverse-zero : (n : ℕ) → reversed n ≡ true → n ≡ 0
+reverse-zero zero _ = refl
+reverse-zero (suc _) e = absurd (cc e)
+
+pub scatter-returns-then-count-le2 {𝓁} : scatter-returns-then-count-le2-goal {𝓁}
+scatter-returns-then-count-le2 w =
+    let count : w.args.count ≡ 2 = grind_qf in
+    let last : w.args.last ≡ 0 = grind_qf in
+    let high : w.args.offset + 4 < 128 = grind_qf in
+    let low : w.args.offset < 128 = omega high in
+    rw (count, last)
+      (put-reversed {idx = w.middle-index.result.now}
+        {arg = 0 ∷ (w.args.offset + 4) ∷ w.middle-rest.result.now} {mid = w.middle-rest.result.now}
+        {idx' = w.middle-next.result.now} {arg' = 0 ∷ w.args.offset ∷ w.middle-tail.result.now}
+        grind_qf grind_qf
+        (aligned (byte omega) omega omega (terminal64 omega high λ e. absurd omega) (omega high))
+        grind_qf grind_qf
+        (aligned (byte omega) omega omega (terminal64 omega low λ e. absurd omega) (omega low)))
+
+pub scatter-returns-then-count-eq0 {𝓁} : scatter-returns-then-count-eq0-goal {𝓁}
+scatter-returns-then-count-eq0 w =
+    let n : w.args.last ≡ suc (w.args.last - 1) = grind_qf in rw (n, w.if-count-eq0.is) no-writes
+
+pub scatter-returns-then-op-eq58 {𝓁} : scatter-returns-then-op-eq58-goal {𝓁}
+scatter-returns-then-op-eq58 w =
+    let bound = w.if-offset-ge128.is in
+    rw (w.if-count-eq1.is, w.if-last-eq1.is)
+      (put-field {op = 58} {idx = w.middle-index.result.now}
+        {arg = 0 ∷ w.args.offset ∷ w.middle-rest.result.now} {after = w.middle-rest.result.now}
+        grind_qf grind_qf refl omega
+        (aligned (byte omega) omega omega (terminal64 omega bound λ e. absurd omega) (omega bound))
+        (λ e. absurd (cc e)) no-writes)
+
+pub scatter-returns-then-op-eq54 {𝓁} : scatter-returns-then-op-eq54-goal {𝓁}
+scatter-returns-then-op-eq54 w =
+    let bound = w.if-offset-ge128.is in
+    rw (w.if-count-eq1.is, w.if-last-eq4.is)
+      (put-field {op = 54} {idx = w.middle-index.result.now}
+        {arg = 0 ∷ w.args.offset ∷ w.middle-rest.result.now} {after = w.middle-rest.result.now}
+        grind_qf grind_qf refl omega
+        (aligned (byte omega) omega omega (terminal64 omega bound λ e. absurd omega) (omega bound))
+        (λ e. absurd (cc e)) no-writes)
+
+pub scatter-returns {𝓁} : scatter-returns-goal {𝓁}
+scatter-returns w =
+    let count : w.args.count ≡ suc (suc (w.args.count - 2)) = grind_qf in
+    let tail = w.middle-rest.result.now in
+    let bound = w.if-offset-ge128.is in
+    let smaller : w.args.count - 1 ≡ suc (w.args.count - 2) = grind_qf in
+    let next = rw (w.in_ok-scatter.is, smaller) at w.scatter.ensures.value in
+    let showbound : reversed w.args.last ≡ true → 2 < w.args.count =
+      λ h. grind_qf (reverse-zero _ h) in
+    rw count (
+      put-field {op = 54} {idx = w.middle-index.result.now} {arg = 0 ∷ w.args.offset ∷ tail}
+        {after = tail} grind_qf grind_qf refl omega
+        (aligned (byte omega) omega omega (terminal64 omega bound λ e. absurd omega) (omega bound))
+        (λ rev. omega (length-widths w.args.last (suc (w.args.count - 2)), showbound rev))
+        (grind_qf next))
+
+pub record_store-returns {𝓁} : record_store-returns-goal {𝓁}
+record_store-returns w =
+    let empty : w.args.place.now.projections ≡ [] = grind_qf in
+    let included = rw w.in_ok-size.is at w.record_size-size.ensures.value in
+    let steps = rw w.in_ok-scatter.is at w.scatter.ensures.value in
+    rw (empty, w.in-Term.is, w.in-Copy.is)
+      (λ more rest scopes debt onward d ctx m platform st p n q k built ready.
+          store-fields {dest = operand_of w.args.place.now.pointer}
+            {rev = reversed w.in_ok-size.field-0.1}
+            {widths = record_widths w.in_ok-size.field-0.1 (w.in_ok-size.field-0.0 / 4)}
+            {after = w.in_ok-scatter.field-0.now} tt
+            ((included ctx ready.1).1 (operand_of w.args.place.now.pointer))
+            (rw length-widths grind_qf) grind_qf (grind_qf steps)
+            (onward d ctx m platform st p n q k built ready),
+        λ src sizes body rest tail onward ctx layouts.
+          store-between {dest = operand_of w.args.place.now.pointer}
+            {rev = reversed w.in_ok-size.field-0.1}
+            {widths = record_widths w.in_ok-size.field-0.1 (w.in_ok-size.field-0.0 / 4)}
+            {after = w.in_ok-scatter.field-0.now} tt
+            ((included ctx layouts).1 (operand_of w.args.place.now.pointer))
+            (rw length-widths grind_qf) grind_qf (grind_qf steps) (onward ctx layouts))
+
+threshold : (amount : ℕ) (rest : List ℕ)
+    → amount < 64
+    → Signed32 5 ((192 + amount) ∷ 0 ∷ rest) (64 + amount) rest
+threshold amount rest small =
+    let first =
+      another {left = 5} {byte = 192 + amount} {high = 0} {rest = rest} omega omega (omega small)
+        (positive omega omega λ e. absurd omega) in
+    grind only (first, small)
+
+pub frame_size-returns-in-Some {𝓁} : frame_size-returns-in-Some-goal {𝓁}
+frame_size-returns-in-Some w ctx layouts =
+    let included = rw w.in-Some.is at w.member.ensures.value in
+    (1, order-frame ctx (generic w.args.root) (included ctx layouts))
+
+pub literal_bytes-returns-else-next {𝓁} : literal_bytes-returns-else-next-goal {𝓁}
+literal_bytes-returns-else-next w =
+    let empty : w.args.raw.now ≡ [] = grind_qf in
+    let nil : w.args.fields ≡ [] = grind_qf in rw (empty, nil) (refl, no-bytes)
+
+pub literal_bytes-returns {𝓁} : literal_bytes-returns-goal {𝓁}
+literal_bytes-returns w =
+    let next = rw w.in_ok-literal_bytes.is at w.literal_bytes.ensures.value in
+    let head : w.args.raw.now ≡ w.element-raw.value ∷ w.middle-remaining.result.now = grind_qf in
+    let fs : w.args.fields ≡ w.in-Some.field-0 ∷ w.borrow-next.new = grind_qf in
+    let small : w.element-raw.value < 64 = grind_qf in
+    let bound = w.if-offset-ge128.is in
+    let tail = w.middle-tail.result.now in
+    rw (head, fs, w.in-Constant.is, w.in-Int.is, w.in-U8.is, w.if-n-value.is) (grind_qf next.0,
+        put-byte {val = w.element-raw.value ∷ 58 ∷ 0 ∷ w.args.offset ∷ tail}
+          {memarg = 0 ∷ w.args.offset ∷ tail} {more = tail} grind_qf
+          (positive omega small λ e. absurd omega) (omega small)
+          (aligned (byte omega) omega omega (terminal64 omega bound λ e. absurd omega)
+            (omega bound))
+          (grind_qf next.1))
+
+pub order_array-returns {𝓁} : order_array-returns-goal {𝓁}
+order_array-returns w rest scopes debt onward d ctx m platform st p n q k built ready =
+    let split : body_of w.args.body
+        ≡ statement_of w.in_ok-next.field-0 ⨾ body_of w.borrow-next.new =
+      grind_qf in
+    let empty : w.in-Store.field-0.projections ≡ [] = grind_qf in
+    let bytes = rw w.in_ok-tail.is at w.literal_bytes-tail.ensures.value in
+    let included = rw w.in_ok-member.is at w.member.ensures.value in
+    rw (w.in-Assign.is, w.in-Construct.is, w.in-Term.is, w.if-first-eq0.is, split, w.in-Store.is,
+        empty, w.in-Term-ty.is, w.if-target-root.is, w.in-Copy.is, w.if-src-temp.is,
+        w.in-Copy-pointer.is)
+      (literal-array {raw = order} {tail = w.in_ok-tail.field-0.now} tt
+        (grind_qf (bytes.0, order-values ctx (generic w.in-Term.field-0) (included ctx ready.1)))
+        grind_qf bytes.1 (onward d ctx m platform st p n q k built ready))
+
+pub scoped-returns-in-Term {𝓁} : scoped-returns-in-Term-goal {𝓁}
+scoped-returns-in-Term w d ctx m platform st p n q k built ready =
+    let size = w.in_ok-size.field-0 in
+    let change = reserved-for size in
+    let small : change < 64 = grind_qf in
+    let included = rw w.in_ok-size.is at w.frame_size-size.ensures.value in
+    let slot-bytes = w.middle-idx.result.now in
+    let before = 0 ∷ 65 ∷ change ∷ 107 ∷ 36 ∷ 0 ∷ 35 ∷ 0 ∷ 33 ∷ slot-bytes in
+    let prologue = 0 ∷ 65 ∷ (192 + change) ∷ 0 ∷ 73 ∷ 4 ∷ 64 ∷ 0 ∷ 11 ∷ 35 ∷ before in
+    let entry : w.args.code.now ≡ 35 ∷ prologue = grind_qf in
+    let after = w.middle-rest.result.now in
+    let suffix : w.in_ok-segment.field-0.0.now ≡ 35 ∷ 0 ∷ 65 ∷ change ∷ 106 ∷ 36 ∷ 0 ∷ after =
+      grind_qf in
+    let debt : w.in_ok-checked_add.field-0 ≡ change + w.args.debt = grind_qf in
+    let typed = rw w.in_ok-after.is at w.check_arm-after.ensures.value in
+    let body = rw (w.in_ok-segment.is, suffix, debt) at w.segment.ensures.value in
+    let next = rw w.in_ok-segment-2.is at w.segment-in-Term.ensures.value in
+    rw (entry, w.in-WithStorage.is, w.in-Term.is)
+      (framed {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+        {ls' = labels-of (outer-labels 0) w.args.results.now} {size = size}
+        {align = (included ctx ready.1).0} {g2 = before} {tb = slot-bytes}
+        {inner = w.in_ok-start.field-0.now} {r1 = 0 ∷ 65 ∷ change ∷ 106 ∷ 36 ∷ 0 ∷ after}
+        {after = after} tt (included ctx ready.1).1 (byte omega) (threshold change _ small)
+        (grind_qf typed) (byte omega) (positive omega small λ e. absurd omega) (byte omega)
+        (byte omega) grind_qf grind_qf grind_qf grind_qf
+        (body d ctx m platform st p n q k built ready) (byte omega)
+        (positive omega small λ e. absurd omega) (byte omega)
+        (next d ctx m platform st p n q k built ready))
+
+pub continuation-returns-in-Load {𝓁} : continuation-returns-in-Load-goal {𝓁}
+continuation-returns-in-Load w d ctx m platform st p n q k built ready =
+    let ops = w.in_ok-get.field-0 in
+    let target : Access w.args.item w.in-Load.field-0 false w.args.code.now ops.2.now ops.0 ops.1 =
+      grind_qf in
+    let bytes = w.middle-bytes.result.now in
+    let rest = rw w.in_ok-segment-3.is at w.segment-in-Load.ensures.value in
+    let shape : ops.2.now ≡ ops.0 ∷ 0 ∷ 0 ∷ 33 ∷ bytes = grind_qf in
+    rw (w.in-Assign.is, w.in-Load.is)
+      (load-at {off = target.3} {arg = 0} {ab = 0 ∷ 0 ∷ 33 ∷ bytes} {tb = bytes} tt target.4
+        target.7 (target.9 ctx ready.1) (rw shape at target.5)
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        grind_qf grind_qf grind_qf (rest d ctx m platform st p n q k built ready))
+
+pub continuation-returns-in-Store {𝓁} : continuation-returns-in-Store-goal {𝓁}
+continuation-returns-in-Store w d ctx m platform st p n q k built ready =
+    let ops = w.in_ok-put.field-0 in
+    let target : Access w.args.item w.in-Store.field-0 true w.args.code.now ops.2.now ops.0 ops.1 =
+      grind_qf in
+    let tail = w.middle-rest.result.now in
+    let rest = rw w.in_ok-segment-4.is at w.segment-in-Store.ensures.value in
+    rw w.in-Store.is (
+      store-at {off = target.3} {arg = 0} {mid = ops.2.now} {ab = 0 ∷ 0 ∷ tail} {after = tail} tt
+        target.4 (target.8 refl) (target.9 ctx ready.1) target.5 grind_qf
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (rest d ctx m platform st p n q k built ready))
+
+pub destination-returns-then-index-eq0 {𝓁} : destination-returns-then-index-eq0-goal {𝓁}
+destination-returns-then-index-eq0 w _ =
+    let scopes : w.args.scopes.now ≡ true ∷ w.middle-rest.result.now = grind_qf in
+    rw (scopes, w.if-depth-eq0.is, w.if-index-eq0.is) found
+
+pub destination-returns-then-label {𝓁} : destination-returns-then-label-goal {𝓁}
+destination-returns-then-label w _ =
+    let scopes : w.args.scopes.now ≡ true ∷ w.middle-rest.result.now = grind_qf in
+    let index : w.args.index ≡ suc w.in_ok-checked_sub.field-0 = grind_qf in
+    let depth : w.args.depth ≡ suc (w.args.depth - 1) = omega in
+    rw (scopes, index, depth) (deeper (w.destination.ensures.value grind_qf))
+
+pub destination-returns {𝓁} : destination-returns-goal {𝓁}
+destination-returns w _ =
+    let scopes : w.args.scopes.now ≡ false ∷ w.middle-rest.result.now = grind_qf in
+    let index : w.args.index ≡ suc w.in_ok-checked_sub-2.field-0 = grind_qf in
+    rw (scopes, index) (through (w.destination-2.ensures.value grind_qf))
+
+pub segment-returns-then-is_empty {𝓁} : segment-returns-then-is_empty-goal {𝓁}
+segment-returns-then-is_empty w d ctx m platform st p n q k built ready =
+    let empty : body_of w.args.body ≡ skip = grind_qf in rw empty done
+
+pub segment-returns-then-is_same {𝓁} : segment-returns-then-is_same-goal {𝓁}
+segment-returns-then-is_same w d ctx m platform st p n q k built ready =
+    let failure : body_of w.args.body ≡ Failure = grind_qf in
+    let start : w.args.code.now ≡ 0 ∷ 0 ∷ w.middle-tail.result.now = grind_qf in
+    rw (failure, start) aborts
+
+pub segment-returns-in-Return {𝓁} : segment-returns-in-Return-goal {𝓁}
+segment-returns-in-Return w d ctx m platform st p n q k built ready =
+    let first : body_of w.args.body
+        ≡ (statement_of w.in_ok-first.field-0 ⨾ body_of w.borrow-next.new) =
+      grind_qf in
+    let zero-debt : w.args.debt ≡ 0 = grind_qf in
+    rw (zero-debt, first, w.in-Return.is)
+      (returns {junk = w.middle-junk.result.now} grind_qf grind_qf)
+
+pub segment-returns-then-debt-ne0 {𝓁} : segment-returns-then-debt-ne0-goal {𝓁}
+segment-returns-then-debt-ne0 w d ctx m platform st p n q k built ready =
+    let first : body_of w.args.body
+        ≡ (statement_of w.in_ok-first.field-0 ⨾ body_of w.borrow-next.new) =
+      grind_qf in
+    let number = w.signed32.ensures.value _ w.in_ok-signed32.is in
+    let bytes = w.middle-bytes.result.now in
+    let tail = w.middle-tail-then-end-eq15.result.now in
+    rw (first, w.in-Return.is)
+      (unwinds {r1 = 0 ∷ 65 ∷ bytes} {cb = bytes} {r2 = 0 ∷ 15 ∷ tail} {junk = tail} grind_qf
+        grind_qf grind_qf (byte omega) (grind_qf number) (byte omega))
+
+pub arm_result-returns-else-target {𝓁} : arm_result-returns-else-target-goal {𝓁}
+arm_result-returns-else-target w = rw w.in-None.is unrestricted
+
+pub arm_result-returns {𝓁} : arm_result-returns-goal {𝓁}
+arm_result-returns w =
+    let body : body_of w.args.body ≡ statement_of w.in_ok-next.field-0 ⨾ skip = grind_qf in
+    rw (w.in-Some.is, body, w.in-Assign.is, w.in-Construct.is, w.if-next-eq0.is, w.if-to-dst.is)
+      (flat-result {code = w.args.code.now} {rest = w.in_ok-push_all.field-0.now} omega grind_qf)
+
+pub after_selection-returns-else-target {𝓁} : after_selection-returns-else-target-goal {𝓁}
+after_selection-returns-else-target w _ _ = rw w.in-None.is no-projections
+
+pub after_selection-returns {𝓁} : after_selection-returns-goal {𝓁}
+after_selection-returns w ctx layouts =
+    let result = rw w.in_ok-unpack.is at w.unpack.ensures.value in
+    rw w.in-Some.is (project-result grind_qf (result ctx layouts))
+
+pub branches-returns-else-next {𝓁} : branches-returns-else-next-goal {𝓁}
+branches-returns-else-next w =
+    let empty : w.args.arms ≡ [] = grind_qf in
+    let ending : w.in_ok-nested.field-0.0.now ≡ 11 ∷ w.args.after.now = grind_qf in
+    let body = rw (w.in_ok-nested.is, ending) at w.nested.ensures.value in
+    rw empty (_, default-arm,
+      add-branch
+        {p = λ (x : Case).
+          Fragment w.args.table.now w.args.item (length w.args.locals.now) x.1 x.2 x.3 x.0
+            w.args.debt}
+        body λ _ e. elim e [ ],
+      add-branch {p = λ (x : Case). Builds w.args.item.locals.now (goal-of w.args.target) x.1}
+        grind_qf λ _ e. elim e [ ])
+
+pub branches-returns {𝓁} : branches-returns-goal {𝓁}
+branches-returns w =
+    let arms : w.args.arms ≡ w.in-Some.field-0 ∷ w.borrow-next.new = grind_qf in
+    let keys : w.in-Some.field-0.keys ≡ [ w.in_ok-key.field-0 ] = grind_qf in
+    let start : w.args.code.now ≡ 32 ∷ w.middle-index.result.now = grind_qf in
+    let ending : w.in_ok-nested-2.field-0.0.now ≡ 12 ∷ 1 ∷ 11 ∷ w.in_ok-next.field-0.now =
+      grind_qf in
+    let body = rw (w.in_ok-nested-2.is, ending) at w.nested-2.ensures.value in
+    let more = rw w.in_ok-branches.is at w.branches.ensures.value in
+    let number = w.signed32.ensures.value _ w.in_ok-signed32.is in
+    let copied = equal_clones _ _ w.extend_from_slice.ensures.value.1 in
+    let scopes : w.deref.result.now ≡ false ∷ w.args.scopes.now = grind_qf copied in
+    rw (arms, keys, start) (_,
+        test-arm {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+          {ls' = labels-of (outer-labels w.in_ok-checked_add.field-0) w.args.results.now}
+          {first = w.middle-first.result.now} {next = w.in_ok-next.field-0.now}
+          (first-key {bytes = w.middle-bytes.result.now} grind_qf (grind_qf number) no-keys)
+          grind_qf more.1,
+        add-branch
+          {p = λ (x : Case).
+            Fragment w.args.table.now w.args.item (length w.args.locals.now) x.1 x.2 x.3 x.0
+              w.args.debt}
+          (rw scopes at body) more.2,
+        add-branch {p = λ (x : Case). Builds w.args.item.locals.now (goal-of w.args.target) x.1}
+          grind_qf more.3)
+
+pub selection-returns-in-Switch {𝓁} : selection-returns-in-Switch-goal {𝓁}
+selection-returns-in-Switch w d ctx m platform st p n q k built ready =
+    let choices = rw w.in_ok-more.is at w.branches-more.ensures.value in
+    let len : w.len-in-Switch-2.result ≡ length w.args.locals.now = grind_qf in
+    let follow = rw (w.in_ok-left.is, len) at w.after_selection-left.ensures.value in
+    let rest = rw w.in_ok-segment.is at w.segment.ensures.value in
+    rw w.in-Switch.is (
+      switches {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+        {ls' = labels-of (outer-labels (length w.args.scopes.now)) w.args.results.now}
+        {bytes = w.middle-bytes.result.now} {inner = w.middle-start.result.now}
+        {after = w.in_ok-after.field-0.now} {selector = w.in_ok-selector.field-0} grind_qf grind_qf
+        grind_qf grind_qf grind_qf choices.1
+        (λ x h. choices.2 x h d ctx m platform st p n q k built ready) choices.3
+        (follow ctx ready.1) (rest d ctx m platform st p n q k built ready))
+
+pub segment-returns-in-Cond {𝓁} : segment-returns-in-Cond-goal {𝓁}
+segment-returns-in-Cond w d ctx m platform st p n q k built ready =
+    let first : body_of w.args.body
+        ≡ (statement_of w.in_ok-first.field-0 ⨾ body_of w.borrow-next.new) =
+      grind_qf in
+    let second = w.in_ok-second.field-0.now in
+    let after = w.in_ok-after-2.field-0.now in
+    let middle : w.in_ok-nested.field-0.0.now ≡ 5 ∷ second = grind_qf in
+    let finish : w.in_ok-nested-2.field-0.0.now ≡ 11 ∷ after = grind_qf in
+    let yes = rw (w.in_ok-nested.is, middle) at w.nested.ensures.value in
+    let no = rw (w.in_ok-nested-2.is, finish) at w.nested-in-Cond.ensures.value in
+    let rest = rw w.in_ok-segment.is at w.segment.ensures.value in
+    rw (first, w.in-Cond.is)
+      (conds {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+        {ls' = labels-of (outer-labels (length w.args.scopes.now)) w.args.results.now}
+        {first = w.middle-start.result.now} {second = second} {after = after} grind_qf grind_qf
+        grind_qf (yes d ctx m platform st p n q k built ready)
+        (no d ctx m platform st p n q k built ready) (rest d ctx m platform st p n q k built ready))
+
+pub segment-returns-in-Exit {𝓁} : segment-returns-in-Exit-goal {𝓁}
+segment-returns-in-Exit w d ctx m platform st p n q k built ready =
+    let first : body_of w.args.body
+        ≡ (statement_of w.in_ok-first.field-0 ⨾ body_of w.borrow-next.new) =
+      grind_qf in
+    let start : w.args.code.now ≡ 12 ∷ w.element-code-2.value ∷ w.middle-remaining.result.now =
+      grind_qf in
+    rw (first, w.in-Exit.is, start) (exits (byte grind_qf) (w.destination.ensures.value grind_qf))
+
+pub continuation-returns-in-Block {𝓁} : continuation-returns-in-Block-goal {𝓁}
+continuation-returns-in-Block w d ctx m platform st p n q k built ready =
+    let start : w.args.code.now ≡ 2 ∷ 64 ∷ w.middle-start.result.now = grind_qf in
+    let after = w.in_ok-after.field-0.now in
+    let finish : w.in_ok-nested.field-0.0.now ≡ 11 ∷ after = grind_qf in
+    let child = rw (w.in_ok-nested.is, finish) at w.nested.ensures.value in
+    let rest = rw w.in_ok-segment.is at w.segment.ensures.value in
+    rw (w.in-Block.is, start)
+      (blocks {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+        {ls' = labels-of (outer-labels (length w.args.scopes.now)) w.args.results.now}
+        {after = after} grind_qf (child d ctx m platform st p n q k built ready)
+        (rest d ctx m platform st p n q k built ready))
+
+pub continuation-returns-in-Loop {𝓁} : continuation-returns-in-Loop-goal {𝓁}
+continuation-returns-in-Loop w d ctx m platform st p n q k built ready =
+    let start : w.args.code.now ≡ 3 ∷ 64 ∷ w.middle-start-then-code-eq64.result.now = grind_qf in
+    let after = w.in_ok-after-2.field-0.now in
+    let finish : w.in_ok-nested-2.field-0.0.now ≡ 12 ∷ 0 ∷ 11 ∷ after = grind_qf in
+    let child = rw (w.in_ok-nested-2.is, finish) at w.nested-in-Loop.ensures.value in
+    rw (w.in-Loop.is, start)
+      (loops {c = checker-context w.args.module.now w.args.locals.now w.args.results.now}
+        {ls' = labels-of (outer-labels (length w.args.scopes.now)) w.args.results.now}
+        {after = after} {junk = 11 ∷ after} grind_qf
+        (child d ctx m platform st p n q k built ready))
 
 parameter : (args : List Argument) (terms : List Term) (i : ℕ) (arg : Argument)
     → get_elem? args i ≡ some arg
@@ -55,9 +1144,12 @@ inspect_bound-returns known _ =
         known.export-wrapper.ensures.value _ known.in_ok-wrapper.is, grind_qf, grind_qf, grind_qf,
         grind_qf, arith.1),
       elim known.after-match-buffers.branch [
-        | inl w ↦ rw w.in-Some.is ((grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
-              grind_qf, grind_qf),
-            grind_qf, grind_qf, grind_qf, grind_qf, (runtime, grind_qf, grind_qf))
+        | inl w ↦
+            let bound = w.has_memory_maximum.ensures.value grind_qf in
+            rw w.in-Some.is ((grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+                grind_qf),
+              grind_qf, grind_qf, (runtime, grind_qf, grind_qf, limits bound.0, rw bound.1 refl,
+              bound.2))
         | inr w ↦ rw w.in-None.is tt
       ])
 
@@ -139,6 +1231,9 @@ instruction-returns known = elim known.after-match.branch [
 pub check_bound-returns {𝓁} : check_bound-returns-goal {𝓁}
 check_bound-returns known accepted program entry callee =
     let cert = known.inspect_bound.ensures.value accepted in
-    (cert.0, cert.1, cert.2,
-      from-entry program known.args.root cert.0 (known.args.inner, grind_qf, grind_qf) cert.3,
-      cert.4)
+    let measure =
+      from-entry program known.args.root cert.0 (known.args.inner, grind_qf, grind_qf) cert.3 in
+    (cert.0, cert.1, cert.2, measure,
+      λ ids present.
+        let ports = rw present at cert.4 in
+        sequences program known.args.root cert.0 ids measure ports.0 ports.3)

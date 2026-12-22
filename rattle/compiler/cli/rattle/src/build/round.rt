@@ -3,6 +3,8 @@
 
 //! Brings every crate of an incremental build up to date: interfaces in waves, and then all the objects at once.
 
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
 use super::crates::{Crate, Interfaces};
 use super::fresh;
 use super::jobs::{self, Below};
@@ -102,7 +104,6 @@ pub fn run(
     }
 }
 
-#[never_panics]
 #[unconfined]
 pub fn wasm(
     listed: &[Crate<'_>],
@@ -110,11 +111,18 @@ pub fn wasm(
     bases: &mut Bases,
     arguments: &Arguments<'_>,
     pool: &Pool,
-) -> Result<(), String> {
+) -> Result<(), String>
+    panics_only_if { AnttMayPanic }
+{
     update(&*listed, crates, bases, pool)?;
     let mut sources = Vec::new();
     for entry in crates.iter() {
-        let Some(Output::Wasm(source)) = entry.as_ref().and_then(|it| it.output.as_ref()) else {
+        let Some(Output::Wasm(source)) = entry.as_ref().and_then(
+            |it|
+                panics_only_if { ⊥ }
+            { it.output.as_ref() },
+        )
+        else {
             return Err(String::from("error: missing Wasm crate"));
         };
         sources.push(source);

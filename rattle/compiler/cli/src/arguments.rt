@@ -38,7 +38,7 @@ options:
   --unproved                allow an executable with no verdict; build and link require this
   --target wasm-js          build an unproved WebAssembly module from source crates
   --wasm-export NAME        export a public root function by name; repeat for each export
-  --wasm-check NAME         require the MIR check for this export (only compress_bound)
+  --wasm-check NAME         check compress_bound or the full codec (codec)
   --incremental             make build run again for each line of its standard input, redoing only
                             what has changed; it prints `ok` or `failed` after each build
   --watch                   the same, but each time that one of its files changes
@@ -370,10 +370,18 @@ impl<'a> Arguments<'a> {
                 return Err(String::from("error: wasm-js doesn't support native build options"));
             }
             if let Some(name) = arguments.wasm_check {
-                if name != "compress_bound" {
+                if name != "compress_bound" && name != "codec" {
                     return Err(format!("error: no Wasm checker for `{name}`"));
                 }
-                if !arguments.wasm_exports.contains(&name) {
+                if name == "codec" {
+                    for export in ["compress", "compress_level", "compress_bound", "decompress"] {
+                        if !arguments.wasm_exports.contains(&export) {
+                            return Err(
+                                format!("error: `--wasm-check codec` needs `--wasm-export {export}`"),
+                            );
+                        }
+                    }
+                } else if !arguments.wasm_exports.contains(&name) {
                     return Err(
                         format!("error: `--wasm-check {name}` needs `--wasm-export {name}`"),
                     );

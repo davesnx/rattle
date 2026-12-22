@@ -2,11 +2,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from RattleDenotation.Context use Context as Running
 from RattleLanguage.Options use repeat
 from RattleLanguage.Syntax use
     Body, FunctionId, add, address_of, assign, binary, bit_and, bit_or, block, bool, call, cast,
-    cond, constant, copy, deref, exit, field_of, function, further, gt, i32 as int32, int, known,
-    load, loop, lt, mul, operand, return, shl, shr, skip, store, strict, sub, u8, usize, ◌⨾◌
+    cond, constant, copy, deref, exit, field_of, function, further, generic, gt, i32 as int32, int,
+    known, load, loop, lt, mul, operand, return, shl, shr, skip, store, strict, sub, u8, usize, ◌⨾◌
 from RattleWasm.Binary use byte, positive, terminal64
 from RattleWasm.Module use Code
 from RattleWasm.Numeric use add32, add64, and32, ge32, lt32, ne64, or32, shl32, shr32, sub32, sub64
@@ -14,21 +15,34 @@ from RattleWasm.Typing use
     Context, Expression, Labels, Signature, aligned, binary-op, br, call as invoke, const, end,
     extend-u, get, i32, i64, if-else, if-then, leave, load as fetch, loop as in-loop, next, set,
     store as put, tee, trap, wrap
+from RattleWasmOutput.Layouts use
+    Member, part-flag, part-length, part-pointer, part-scalar, part-slice
 from RattleWasmOutput.Operators use
-    added-word, combined-word, difference-word, left-word, less-word, masked-word, more-word,
-    multiplied-word, shifted-word, subtracted-word, to-size
-from RattleWasmOutput.Records use
-    ReaderTypes, member, read-address, read-size, read-slice, reader-layouts, write-flag, write-size
+    added-word, address-view, combined-word, difference-word, full, less-word, masked-word,
+    more-word, multiplied-word, numeric, octet, shift-left, shift-right, store-bool, store-number,
+    subtracted-word, to-size
 from RattleWasmOutput.Rules use
-    Emits, Sites, assigns, base-only, base-plus, blocks, calls, checks, computes, conds, converts,
-    copied, deeper, done, exits, found, load-word, loaded-all, loads, loads-field, loops, moves,
-    no-gets, no-sets, none-pushed, one-get, one-pushed, place-one, puts-field, returns, sets,
-    shift-guard, shifts, signed, through, through-pointer, truth, unchanged, worded
+    Emits, Sites, added, assigns, blocks, boolean, calls, checks, computes, conds, converts, copied,
+    deeper, done, exits, fetch-field, found, guarded, guarded-compute, load-at, load-fields, loads,
+    loops, moves, no-fetch, no-gets, no-sets, none-pushed, one-get, one-pushed, place-one, returns,
+    sets, signed, store-at, through, through-pointer, unchanged, worded
 from native.List use get_elem?
 from std.Bool use true
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
 from std.Option use none, some
 from std.Path use refl, ◌≡◌
+
+abbrev pub ReaderTypes : Running → Type 0
+ReaderTypes ctx =
+    Member ctx 0 0 part-slice 0
+    × Member ctx 0 1 part-scalar 8
+    × Member ctx 0 2 part-flag 12
+    × Member ctx 0 0 part-pointer 0
+    × Member ctx 0 0 part-length 4
+
+abbrev member : ℕ → RattleLanguage.Syntax.Place
+member i = field_of (deref (copy 0) (generic 0)) 0 i
 
 abbrev pub signature : Signature
 signature = record { parameters = [ i32, i32 ]; results = [ i32 ] }
@@ -437,13 +451,13 @@ pub take-emits : {sites : Sites} {reads writes stacks : Type 0} {len minimum : F
         (entry i j).code
         []
 take-emits {sites} {j = j} types read stack fits small len-site min-site =
-    let fields = reader-layouts sites.1.1 types in
-    loads-field stack fields.0 refl read-slice
-      (load-word (base-only (copied refl (one-get (byte omega) no-gets)))
+    let fields = types in
+    load-fields {off = 0} {positions = [ 0, 4 ]} stack (fields.0 (copy 0))
+      (fetch-field (copied refl (one-get (byte omega) no-gets))
         (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-        (load-word (base-only (copied refl (one-get (byte omega) no-gets)))
+        (fetch-field (copied refl (one-get (byte omega) no-gets))
           (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-          loaded-all))
+          no-fetch))
       (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
       (calls
         (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) none-pushed)
@@ -451,26 +465,24 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
         (checks {ls' = [ [ i32 ] ]} multiplied-word (copied refl (one-get (byte omega) no-gets))
           (worded (positive omega omega λ last. absurd omega)) (byte omega) (byte omega) overflow
           (byte omega) (byte omega) refl omega omega omega
-          (loads-field stack fields.1 refl read-size
-            (load-word
-              (base-plus (copied refl (one-get (byte omega) no-gets))
-                (positive omega omega λ last. absurd omega))
-              (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-              loaded-all)
-            (place-one no-sets (byte omega)) refl omega
+          (load-at {off = 8} stack full numeric (λ _. fields.1 (copy 0))
+            (added (copied refl (one-get (byte omega) no-gets))
+              (positive omega omega λ last. absurd omega))
+            (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+            (byte omega) refl omega
             (checks {ls' = [ [ i32 ] ]} subtracted-word (copied refl (one-get (byte omega) no-gets))
               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
               (byte omega) (byte omega) refl omega omega omega
               (computes more-word (copied refl (one-get (byte omega) no-gets))
                 (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
                 (conds (copied refl (one-get (byte omega) no-gets)) failed-typed end
-                  (puts-field stack fields.2 refl
-                    (base-plus (copied refl (one-get (byte omega) no-gets))
+                  (store-at {off = 12} stack octet store-bool (λ _. fields.2 (copy 0))
+                    (added (copied refl (one-get (byte omega) no-gets))
                       (positive omega omega λ last. absurd omega))
-                    (truth (positive omega omega λ last. absurd omega)) refl omega
+                    (boolean (positive omega omega λ last. absurd omega) omega)
                     (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega)
                       omega)
-                    refl write-flag (returns (worded (positive omega omega λ last. absurd omega))))
+                    (returns (λ e. omega) (worded (positive omega omega λ last. absurd omega))))
                   done
                   (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
                     omega
@@ -482,14 +494,12 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                             (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
                             (conds (copied refl (one-get (byte omega) no-gets))
                               (chunk-typed j small) otherwise-typed
-                              (loads-field stack fields.1 refl read-size
-                                (load-word
-                                  (base-plus (copied refl (one-get (byte omega) no-gets))
-                                    (positive omega omega λ last. absurd omega))
-                                  (aligned (byte omega) omega omega
-                                    (terminal64 omega omega λ last. absurd omega) omega)
-                                  loaded-all)
-                                (place-one no-sets (byte omega)) refl omega
+                              (load-at {off = 8} stack full numeric (λ _. fields.1 (copy 0))
+                                (added (copied refl (one-get (byte omega) no-gets))
+                                  (positive omega omega λ last. absurd omega))
+                                (aligned (byte omega) omega omega
+                                  (terminal64 omega omega λ last. absurd omega) omega)
+                                (byte omega) refl omega
                                 (computes masked-word (copied refl (one-get (byte omega) no-gets))
                                   (worded (positive omega omega λ last. absurd omega)) (byte omega)
                                   refl omega
@@ -507,94 +517,86 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                             none-pushed))
                                         (byte small) (place-one no-sets (byte omega)) refl omega
                                         min-site
-                                        (loads-field stack fields.1 refl read-size
-                                          (load-word
-                                            (base-plus (copied refl (one-get (byte omega) no-gets))
-                                              (positive omega omega λ last. absurd omega))
-                                            (aligned (byte omega) omega omega
-                                              (terminal64 omega omega λ last. absurd omega) omega)
-                                            loaded-all)
-                                          (place-one no-sets (byte omega)) refl omega
-                                          (shift-guard {ls' = [ [ i32 ] ]} omega
-                                            (positive omega omega λ last. absurd omega)
-                                            (positive omega omega λ last. absurd omega) overflow
-                                            (computes shifted-word
-                                              (copied refl (one-get (byte omega) no-gets))
+                                        (load-at {off = 8} stack full numeric
+                                          (λ _. fields.1 (copy 0))
+                                          (added (copied refl (one-get (byte omega) no-gets))
+                                            (positive omega omega λ last. absurd omega))
+                                          (aligned (byte omega) omega omega
+                                            (terminal64 omega omega λ last. absurd omega) omega)
+                                          (byte omega) refl omega
+                                          (guarded-compute
+                                            (guarded {ls' = [ [ i32 ] ]} (inr refl) (inl refl)
                                               (signed (positive omega omega λ last. absurd omega))
+                                              overflow)
+                                            shift-right (copied refl (one-get (byte omega) no-gets))
+                                            (signed (positive omega omega λ last. absurd omega))
+                                            (byte omega) refl omega
+                                            (load-at {off = 4} stack full numeric
+                                              (λ _. fields.4 (copy 0))
+                                              (added (copied refl (one-get (byte omega) no-gets))
+                                                (positive omega omega λ last. absurd omega))
+                                              (aligned (byte omega) omega omega
+                                                (terminal64 omega omega λ last. absurd omega) omega)
                                               (byte omega) refl omega
-                                              (loads-field stack fields.4 refl read-size
-                                                (load-word
-                                                  (base-plus
-                                                    (copied refl (one-get (byte omega) no-gets))
-                                                    (positive omega omega λ last. absurd omega))
-                                                  (aligned (byte omega) omega omega
-                                                    (terminal64 omega omega λ last. absurd omega)
-                                                    omega)
-                                                  loaded-all)
-                                                (place-one no-sets (byte omega)) refl omega
-                                                (loads-field stack fields.3 refl read-address
-                                                  (load-word
-                                                    (base-plus
-                                                      (copied refl (one-get (byte omega) no-gets))
-                                                      (positive omega omega λ last. absurd omega))
-                                                    (aligned (byte omega) omega omega
-                                                      (terminal64 omega omega λ last. absurd omega)
-                                                      omega)
-                                                    loaded-all)
-                                                  (place-one no-sets (byte omega)) refl omega
+                                              (load-at {off = 0} stack full address-view
+                                                (λ _. fields.3 (copy 0))
+                                                (added (copied refl (one-get (byte omega) no-gets))
+                                                  (positive omega omega λ last. absurd omega))
+                                                (aligned (byte omega) omega omega
+                                                  (terminal64 omega omega λ last. absurd omega)
+                                                  omega)
+                                                (byte omega) refl omega
+                                                (checks {ls' = [ [ i32 ] ]} subtracted-word
+                                                  (copied refl (one-get (byte omega) no-gets))
+                                                  (copied refl (one-get (byte omega) no-gets))
+                                                  (byte omega) (byte omega) overflow (byte omega)
+                                                  (byte omega) refl omega omega omega
                                                   (checks {ls' = [ [ i32 ] ]} subtracted-word
                                                     (copied refl (one-get (byte omega) no-gets))
-                                                    (copied refl (one-get (byte omega) no-gets))
+                                                    (worded
+                                                      (positive omega omega λ last. absurd omega))
                                                     (byte omega) (byte omega) overflow (byte omega)
                                                     (byte omega) refl omega omega omega
-                                                    (checks {ls' = [ [ i32 ] ]} subtracted-word
-                                                      (copied refl (one-get (byte omega) no-gets))
-                                                      (worded
-                                                        (positive omega omega λ last. absurd omega))
-                                                      (byte omega) (byte omega) overflow
-                                                      (byte omega) (byte omega) refl omega omega
-                                                      omega
-                                                      (sets
-                                                        (moves
-                                                          (copied refl
-                                                            (one-get (byte omega) no-gets))
-                                                          (copied refl
+                                                    (sets
+                                                      (moves
+                                                        (copied refl (one-get (byte omega) no-gets))
+                                                        (copied refl
+                                                          (one-get (byte omega) no-gets)))
+                                                      (byte omega) refl omega
+                                                      (loads read
+                                                        (through-pointer (
+                                                          copied refl
                                                             (one-get (byte omega) no-gets)))
-                                                        (byte omega) refl omega
-                                                        (loads read
-                                                          (through-pointer (
-                                                            copied refl
-                                                            (one-get (byte omega) no-gets)))
-                                                          (aligned (byte omega) omega omega
-                                                            (terminal64 omega omega
+                                                        (aligned (byte omega) omega omega
+                                                          (terminal64 omega omega
                                                             λ last. absurd omega)
-                                                            omega)
-                                                          (byte omega) refl omega
-                                                          (sets
-                                                            (converts to-size
+                                                          omega)
+                                                        (byte omega) refl omega
+                                                        (sets
+                                                          (converts to-size
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             unchanged)
+                                                          (byte omega) refl omega
+                                                          (guarded-compute
+                                                            (guarded {ls' = [ [ i32 ] ]} (inr refl)
+                                                            (inl refl)
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            overflow)
+                                                            shift-right
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
+                                                            (copied refl
+                                                            (one-get (byte omega) no-gets))
                                                             (byte omega) refl omega
-                                                            (shifts {ls' = [ [ i32 ] ]} shifted-word
-                                                            (λ a b v n h e w. grind)
+                                                            (guarded-compute
+                                                            (guarded {ls' = [ [ i32 ] ]} (inl refl)
+                                                            (inl refl)
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
-                                                            (positive omega omega
-                                                            λ last. absurd omega)
-                                                            overflow
-                                                            (copied refl
-                                                            (one-get (byte omega) no-gets))
-                                                            (copied refl
-                                                            (one-get (byte omega) no-gets))
-                                                            (byte omega) refl omega
-                                                            (shifts {ls' = [ [ i32 ] ]} left-word
-                                                            (λ a b v n h e w. grind)
-                                                            (copied refl
-                                                            (one-get (byte omega) no-gets))
-                                                            (positive omega omega
-                                                            λ last. absurd omega)
-                                                            overflow
+                                                            overflow)
+                                                            shift-left
                                                             (worded (
                                                             positive omega omega
                                                             λ last. absurd omega))
@@ -617,13 +619,13 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             (byte omega) refl omega
-                                                            (shifts {ls' = [ [ i32 ] ]} left-word
-                                                            (λ a b v n h e w. grind)
+                                                            (guarded-compute
+                                                            (guarded {ls' = [ [ i32 ] ]} (inl refl)
+                                                            (inl refl)
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
-                                                            (positive omega omega
-                                                            λ last. absurd omega)
-                                                            overflow
+                                                            overflow)
+                                                            shift-left
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             (copied refl
@@ -635,10 +637,9 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             (byte omega) refl omega
-                                                            (loads-field stack fields.1 refl
-                                                            read-size
-                                                            (load-word
-                                                            (base-plus
+                                                            (load-at {off = 8} stack full numeric
+                                                            (λ _. fields.1 (copy 0))
+                                                            (added
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             (positive omega omega
@@ -647,9 +648,7 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                                             (terminal64 omega omega
                                                             λ last. absurd omega)
                                                             omega)
-                                                            loaded-all)
-                                                            (place-one no-sets (byte omega)) refl
-                                                            omega
+                                                            (byte omega) refl omega
                                                             (checks {ls' = [ [ i32 ] ]} added-word
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
@@ -658,20 +657,19 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                                             (byte omega) (byte omega) overflow
                                                             (byte omega) (byte omega) refl omega
                                                             omega omega
-                                                            (puts-field stack fields.1 refl
-                                                            (base-plus
+                                                            (store-at {off = 8} stack full
+                                                            store-number (λ _. fields.1 (copy 0))
+                                                            (added
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
                                                             (positive omega omega
                                                             λ last. absurd omega))
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
-                                                            refl omega
                                                             (aligned (byte omega) omega omega
                                                             (terminal64 omega omega
                                                             λ last. absurd omega)
                                                             omega)
-                                                            refl write-size
                                                             (checks {ls' = [ [ i32 ] ]} added-word
                                                             (copied refl
                                                             (one-get (byte omega) no-gets))
@@ -679,11 +677,12 @@ take-emits {sites} {j = j} types read stack fits small len-site min-site =
                                                             (one-get (byte omega) no-gets))
                                                             (byte omega) (byte omega) overflow
                                                             (byte omega) (byte omega) refl omega
-                                                            omega omega
-                                                            done)))))))))))))))))))))))))
+                                                            omega omega done))))))))))))))))))))))))
                               (exits (byte omega) (through (deeper found))) done)))
                         (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
-                          omega (returns (copied refl (one-get (byte omega) no-gets)))))))))))))
+                          omega
+                          (returns (λ e. omega)
+                            (copied refl (one-get (byte omega) no-gets)))))))))))))
   where
     overflow : {rest : List ℕ} → Expression (inside 0) [ [], [ i32 ] ] 11 (0 ∷ 11 ∷ rest) [] [] rest
     overflow = next trap end

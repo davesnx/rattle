@@ -145,7 +145,7 @@ stored-emits checked =
             (checks added-word (copied refl (one-get (byte omega) no-gets))
               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
               (byte omega) (byte omega) refl omega omega omega
-              (returns (copied refl (one-get (byte omega) no-gets)))))))
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))
 stored-emits reduced =
     checks added-word (worded (positive omega omega λ last. absurd omega))
       (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
@@ -159,7 +159,7 @@ stored-emits reduced =
             (checks added-word (copied refl (one-get (byte omega) no-gets))
               (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
               (byte omega) (byte omega) refl omega omega omega
-              (returns (copied refl (one-get (byte omega) no-gets)))))))
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))))
 
 bound-emits : {maps : MapSites} (context : Running) (id : FunctionId) (inner : ℕ)
     → inner < 128
@@ -174,7 +174,7 @@ bound-emits : {maps : MapSites} (context : Running) (id : FunctionId) (inner : �
 bound-emits ctx id inner small =
     calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte small)
       (place-one no-sets (byte omega)) refl omega (monomorphic ctx)
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 table :
     (m : Module) (program : Program) (platform : Platform) (id : FunctionId) (inner : ℕ)

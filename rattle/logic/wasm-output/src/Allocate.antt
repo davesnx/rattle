@@ -3,14 +3,14 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleDenotation.Context use Context as Running, concrete
-from RattleDenotation.Expressions use Locals, evaluate
+from RattleLanguage.Layout.Scalars use int_layout
 from RattleLanguage.MemoryOp use map_pages
 from RattleLanguage.Options use repeat
 from RattleLanguage.Syntax use
     Body, FunctionId, Statement, abort, add, addr, assign, binary, call, constant, construct, copy,
     div, eq, extract, function, generic, int, intrinsic, map_pages as mapping, mul, operand, return,
     size_of, skip, strict, u32, u8, unreachable, user_abort, usize, ◌⨾◌
-from RattleLanguage.Target use Target
+from RattleLanguage.Target use Target, wasm_js
 from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Pointer
 from RattleMemory.Memory use Memory, perform_memory
@@ -29,11 +29,11 @@ from RattleWasm.Typing use
     memory-fill as fill, memory-grow as grow-by, memory-size as size-of, next, tee, trap, unary-op
 from RattleWasmOutput.Operators use Aimed, added-word, divided-word, equal-word, multiplied-word
 from RattleWasmOutput.Rules use
-    Agree, Emits, Maps, Reaches, Sites, aborts, assigns, calls, checks, computes, conds, constructs,
-    copied, done as emitted, exposes, here, join, mapped-value, maps, no-gets, no-sets, none-pushed,
-    one-get, one-pushed, picks, place-one, returns, set-other, set-same, sets, sized, spared,
-    stack-pointer, then, total, worded
-from RattleWasmOutput.Runs use Request, heap-end
+    Agree, Computes, Emits, Maps, Reaches, Sites, aborts, address-word, assigns, calls, checks,
+    computes, conds, constructs, copied, done as emitted, here, join, mapped-value, maps, measured,
+    no-gets, no-sets, none-pushed, one-get, one-pushed, picks, place-one, returns, scalars,
+    set-other, set-same, sets, spared, stack-pointer, then, total, worded
+from RattleWasmOutput.Runs use Platform, Request, heap-end
 from RattleWasmOutput.Stack use
     Allocation, Buffered, Stacked, allocated, buffered-map, choose-map, enlarged, extend, growth,
     mapped-answer, mapped-store, refused, rejected, reuse, stacked-map
@@ -92,7 +92,7 @@ code op idx tail = 2 ∷ 127 ∷ body op (compute op idx (ensure idx (finish op 
 small : {n : ℕ} {rest : List ℕ} → n < 64 → Signed32 5 (n ∷ rest) n rest
 small h = positive omega h λ e. absurd omega
 
-padding : {rest : List ℕ} → Signed32 5 (255 ∷ 255 ∷ 3 ∷ rest) 65535 rest
+pub padding : {rest : List ℕ} → Signed32 5 (255 ∷ 255 ∷ 3 ∷ rest) 65535 rest
 padding = more omega omega omega (more omega omega omega (positive omega omega λ e. omega))
 
 limit : {rest : List ℕ} → Signed32 5 (128 ∷ 192 ∷ 0 ∷ rest) 8192 rest
@@ -502,6 +502,27 @@ context = record {
   memory = true;
 }
 
+abbrev pub Ready : Module → Platform → Store → Type 0
+Ready m platform initial =
+    (l : Limits) × (m.memory ≡ some l)
+    × (l.maximum ≡ 8192)
+    × (platform.1 ≡ pages initial.memory)
+    × (length initial.memory ≡ pages initial.memory * 65536)
+
+pub codec-map :
+    {m : Module} {platform : Platform} {initial : Store} {p n q k : ℕ} {lay : List ℕ} {count : ℕ}
+    {tail : List ℕ}
+    → Ready m platform initial
+    → 26 < count
+    → total lay ≤ 26
+    → Maps m platform (Buffered initial p n q k) lay count 6 (code [ 32, 6 ] [ 26 ] tail) tail
+codec-map {m} {platform} {initial} {p} {n} {q} {k} {lay} {count} {tail} ready room above =
+    let same : platform ≡ (platform.0, pages initial.memory) = cc ready.3 in
+    rw same (
+      buffered-site {c = context} {types = []} [ 26 ] tail 26 (λ rest. byte omega) refl refl refl
+        [ 6 ] 6 (λ rest. byte omega) refl {m = m} platform.0 initial p n q k lay count ready.4
+        ready.1 ready.2 room above omega)
+
 abbrev pub work : FunctionId → Body
 work maximum =
     assign 6 (size_of (generic 0))
@@ -552,14 +573,14 @@ Element ctx size =
     ((concrete ctx (generic 0) ≡ some (scalar (int u8))) × (size ≡ 1))
     ⊎ ((concrete ctx (generic 0) ≡ some (scalar (int u32))) × (size ≡ 4))
 
-element-size : {ctx : Running} {size : ℕ}
-    → Aimed ctx
+size-compute : {ctx : Running} {size : ℕ} {lay rest : List ℕ}
     → Element ctx size
-    → (locals : Locals)
-    → evaluate ctx locals (size_of (generic 0))
-      ≡ evaluate ctx locals (operand (constant usize size))
-element-size aimed (inl (ty, width)) locals = rw (ty, width, aimed) refl
-element-size aimed (inr (ty, width)) locals = rw (ty, width, aimed) refl
+    → Computes ctx lay (size_of (generic 0)) (65 ∷ size ∷ rest) rest
+size-compute (inl (ty, e)) =
+    rw e (measured {layout = int_layout wasm_js u8} ty (λ aimed. rw aimed refl) omega (small omega))
+size-compute (inr (ty, e)) =
+    rw e
+      (measured {layout = int_layout wasm_js u32} ty (λ aimed. rw aimed refl) omega (small omega))
 
 page : {rest : List ℕ} → Signed32 5 (128 ∷ 128 ∷ 4 ∷ rest) 65536 rest
 page = more omega omega omega (more omega omega omega (positive omega omega λ e. omega))
@@ -592,61 +613,52 @@ pub zeros-emits :
     → sites.1.0 (1 ∷ widths) 28 6 (code [ 32, 6 ] [ 26 ] tail) tail
     → Emits 2 sites reads writes stacks (1 ∷ widths) 28 [] (work maximum) (entry size index).code []
 zeros-emits {sites} {size = size} aimed element fits link site =
-    let narrow : size < 64 = elim element [ inl e ↦ omega e.1 | inr e ↦ omega e.1 ] in
-    sized (element-size {ctx = sites.1.1} aimed element) (
-      assigns (worded (small narrow)) (byte omega) refl omega (
-        checks multiplied-word (copied refl (one-get (byte omega) no-gets))
-          (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
-          (byte omega) (byte omega) refl omega omega omega
-          (checks added-word (copied refl (one-get (byte omega) no-gets)) (worded padding)
-            (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega omega
-            (computes divided-word (copied refl (one-get (byte omega) no-gets)) (worded page)
-              (byte omega) refl omega
-              (calls
-                (one-pushed (copied refl (one-get (byte omega) no-gets))
-                  (one-pushed (worded (small omega)) none-pushed))
-                (byte fits) (place-one no-sets (byte omega)) refl omega link
-                (checks multiplied-word (copied refl (one-get (byte omega) no-gets)) (worded page)
-                  (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega
-                  omega
-                  (maps site refl (byte omega) refl omega (
-                    assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
-                      sets (exposes (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
-                        omega
-                        (computes equal-word (copied refl (one-get (byte omega) no-gets))
-                          (worded (small omega)) (byte omega) refl omega
-                          (conds {c = context} {ls' = []}
-                            (copied refl (one-get (byte omega) no-gets))
-                            (next (trap {after = []}) (next trap stop)) stop aborts emitted
-                            (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
-                              omega
-                              (constructs {sizes = [ 1, 1 ]}
-                                (one-pushed (copied refl (one-get (byte omega) no-gets)) (
-                                  one-pushed (copied refl (one-get (byte omega) no-gets))
-                                    none-pushed))
-                                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
-                                omega
-                                (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                                  sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                                    constructs {sizes = [ 1, 1 ]}
-                                      (one-pushed (copied refl (one-get (byte omega) no-gets)) (
-                                        one-pushed (copied refl (one-get (byte omega) no-gets))
-                                          none-pushed))
-                                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl
-                                      omega omega
-                                      (sets (picks refl omega (byte omega)) (byte omega) refl omega
-                                        (sets (picks refl omega (byte omega)) (byte omega) refl
-                                          omega
-                                          (constructs {sizes = [ 1, 1 ]}
-                                            (one-pushed (copied refl (one-get (byte omega) no-gets))
-                                              (one-pushed
-                                                (copied refl (one-get (byte omega) no-gets))
-                                                none-pushed))
-                                            (place-one (place-one no-sets (byte omega))
-                                              (byte omega))
-                                            refl omega omega
-                                            (returns (
-                                              copied refl (
-                                                one-get (byte omega) (
-                                                  one-get (byte omega)
-                                                    no-gets)))))))))))))))))))))))
+    sets (size-compute {ctx = sites.1.1} element) (byte omega) refl omega (
+      checks multiplied-word (copied refl (one-get (byte omega) no-gets))
+        (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow (byte omega)
+        (byte omega) refl omega omega omega
+        (checks added-word (copied refl (one-get (byte omega) no-gets)) (worded padding)
+          (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega omega
+          (computes divided-word (copied refl (one-get (byte omega) no-gets)) (worded page)
+            (byte omega) refl omega
+            (calls
+              (one-pushed (copied refl (one-get (byte omega) no-gets))
+                (one-pushed (worded (small omega)) none-pushed))
+              (byte fits) (place-one no-sets (byte omega)) refl omega link
+              (checks multiplied-word (copied refl (one-get (byte omega) no-gets)) (worded page)
+                (byte omega) (byte omega) overflow (byte omega) (byte omega) refl omega omega omega
+                (maps site refl (byte omega) refl omega (
+                  assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
+                    sets (address-word (copied refl (one-get (byte omega) no-gets))) (byte omega)
+                      refl omega
+                      (computes equal-word (copied refl (one-get (byte omega) no-gets))
+                        (worded (small omega)) (byte omega) refl omega
+                        (conds {c = context} {ls' = []} (copied refl (one-get (byte omega) no-gets))
+                          (next (trap {after = []}) (next trap stop)) stop aborts emitted
+                          (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+                            omega
+                            (constructs {width = 2} (scalars omega)
+                              (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                one-pushed (copied refl (one-get (byte omega) no-gets))
+                                  none-pushed))
+                              (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                              (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                                sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                                  constructs {width = 2} (scalars omega)
+                                    (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                      one-pushed (copied refl (one-get (byte omega) no-gets))
+                                        none-pushed))
+                                    (place-one (place-one no-sets (byte omega)) (byte omega)) refl
+                                    omega
+                                    (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                                      sets (picks omega omega (byte omega)) (byte omega) refl omega
+                                        (constructs {width = 2} (scalars omega)
+                                          (one-pushed (copied refl (one-get (byte omega) no-gets)) (
+                                            one-pushed (copied refl (one-get (byte omega) no-gets))
+                                              none-pushed))
+                                          (place-one (place-one no-sets (byte omega)) (byte omega))
+                                          refl omega
+                                          (returns (λ e. omega)
+                                            (copied refl (
+                                              one-get (byte omega)
+                                                (one-get (byte omega) no-gets))))))))))))))))))))))

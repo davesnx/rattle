@@ -42,7 +42,7 @@ from RattleWasmOutput.Rules use
     CallSite, Emits, MapSites, Reaches, assigns, calls, checks, computes, conds, constructs, copied,
     counted, done, function-returns, here, join, literally, monomorphic, moves, narrows, no-gets,
     no-sets, none-passed, none-pushed, one-get, one-passed, one-pushed, picks, place-one, puts,
-    returns, sets, then as step, through-pointer, total, worded
+    returns, scalars, sets, then as step, through-pointer, total, worded
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Words use word, word-words, words
 from native.Decide use ℕ_discrete
@@ -215,12 +215,12 @@ poke-emits : {maps : MapSites} (context : Running) (slice view : Ty) (len : Func
         ⊥ layout 20 []
         (poke-function slice view len).body
         poke-code []
-poke-emits ctx slice view len = sets (picks refl omega (byte omega)) (byte omega) refl omega (
-    sets (picks refl omega (byte omega)) (byte omega) refl omega (
-      constructs {sizes = [ 1, 1 ]}
+poke-emits ctx slice view len = sets (picks omega omega (byte omega)) (byte omega) refl omega (
+    sets (picks omega omega (byte omega)) (byte omega) refl omega (
+      constructs {width = 2} (scalars omega)
         (one-pushed (copied refl (one-get (byte omega) no-gets))
           (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
-        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
+        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
         (calls
           (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
             none-pushed)
@@ -235,8 +235,8 @@ poke-emits ctx slice view len = sets (picks refl omega (byte omega)) (byte omega
                 (byte omega) refl omega
                 (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
                   omega
-                  (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                    sets (picks refl omega (byte omega)) (byte omega) refl omega (
+                  (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                    sets (picks omega omega (byte omega)) (byte omega) refl omega (
                       checks {ls' = [ [], [ i32 ] ]} subtracted-word
                         (copied refl (one-get (byte omega) no-gets))
                         (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
@@ -257,7 +257,7 @@ poke-emits ctx slice view len = sets (picks refl omega (byte omega)) (byte omega
                                 (byte omega) refl omega done)))))))))
               (assigns (literally (positive omega omega λ last. absurd omega)) (byte omega) refl
                 omega done)
-              (returns (copied refl (one-get (byte omega) no-gets))))))))
+              (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))))))
 
 table :
     (program : Program) (platform : Platform) (view : Ty) (len : FunctionId) (p n : ℕ)

@@ -199,7 +199,7 @@ outer-emits sites bump terms link =
       (place-one no-sets (byte omega)) refl omega link
       (calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte omega)
         (place-one no-sets (byte omega)) refl omega link
-        (returns (copied refl (one-get (byte omega) no-gets))))
+        (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 pub specialized : {maps : MapSites} (ctx : Running) (bump : FunctionId) (ty : Concrete)
     → Emits 1
@@ -226,7 +226,7 @@ pub pair-call : (sites : Sites) (id : FunctionId)
 pair-call sites id link =
     calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte omega)
       (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega link
-      (returns (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))))
 
 pub reversed-pair : Places 1 2 [ 33, 1, 33, 2 ] [] → ⊥
 reversed-pair (place-one (place-one no-sets first) _) = different first refl
@@ -240,7 +240,7 @@ inner-emits =
     checks added-signed (copied refl (one-get (byte omega) no-gets))
       (signed (positive omega omega λ last. absurd omega)) (byte omega) (byte omega) overflow
       (byte omega) (byte omega) refl omega omega omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 table :
     (program : Program) (platform : Platform) (bump : FunctionId)

@@ -228,8 +228,8 @@ first-emits ctx slice len =
         (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
         (conds (copied refl (one-get (byte omega) no-gets)) taken-typed otherwise-typed
           (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega (
-            sets (picks refl omega (byte omega)) (byte omega) refl omega (
-              sets (picks refl omega (byte omega)) (byte omega) refl omega (
+            sets (picks omega omega (byte omega)) (byte omega) refl omega (
+              sets (picks omega omega (byte omega)) (byte omega) refl omega (
                 checks {ls' = [ [], [ i32 ] ]} subtracted-word
                   (copied refl (one-get (byte omega) no-gets))
                   (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega) overflow
@@ -250,13 +250,13 @@ first-emits ctx slice len =
                           omega done))))))))
           (assigns (literally (positive omega omega λ last. absurd omega)) (byte omega) refl omega
             done)
-          (returns (copied refl (one-get (byte omega) no-gets)))))
+          (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))))
 
 pub len-emits : {sites : Sites} {reads writes stacks : Type 0} (slice : Ty)
     → Emits 1 sites reads writes stacks [ 2, 1 ] 13 [] (len-function slice).body len-code []
 len-emits slice =
-    sets (picks refl omega (byte omega)) (byte omega) refl omega
-      (returns (copied refl (one-get (byte omega) no-gets)))
+    sets (picks omega omega (byte omega)) (byte omega) refl omega
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 abbrev pub Length : Module → ℕ → Function → Type 0
 Length m i f = Callee m i binary len-entry × (f.body ≡ (len-function usize).body)

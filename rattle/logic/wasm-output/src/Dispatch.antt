@@ -5,7 +5,7 @@ from Prim.Native.Nat use ℕ, ◌<◌
 from RattleLanguage.Options use repeat
 from RattleLanguage.Syntax use
     Body, FunctionId, address_of, assign, binary, bit_and, bool, call, cond, constant, construct,
-    copy, deref, eq, exit, extract, function, generic, i32 as int32, int, ne, not as invert,
+    copy, deref, eq, exit, extract, function, generic, i32 as int32, int, ne, not as negate,
     operand, return, skip, unary, usize, ◌⨾◌
 from RattleWasm.Binary use byte, negative, positive
 from RattleWasm.Numeric use add32, and32, eq32, eqz32, ge32, ne32, shr32
@@ -15,11 +15,11 @@ from RattleWasm.Typing use
     unary-op
 from RattleWasmOutput.Decompress use
     LoopRest, block-head, block-test, inside, second, slots, suffix, variables
-from RattleWasmOutput.Operators use equal-word, masked-word, unequal-signed
+from RattleWasmOutput.Operators use equal-word, invert, masked-word, unequal-signed
 from RattleWasmOutput.Rules use
-    Emitting, Sites, assigns, borrows, calls, computes, conds, constructs, copied, deeper, done,
-    exits, falsity, found, negates, no-gets, no-sets, none-pushed, one-get, one-pushed, picks,
-    place-one, sets, signed, through, truth, unwinds, worded
+    Emitting, Sites, assigns, boolean, calls, computes, conds, constructs, copied, deeper, done,
+    exits, found, no-gets, no-sets, none-pushed, one-get, one-pushed, picks, place-one, reborrow,
+    scalars, sets, signed, through, unary-op, unwinds, worded
 from native.List use get_elem?
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none, some
@@ -49,7 +49,7 @@ dynamic id =
         pair 8 54 2 (
           pair 9 56 6 (
             call 51 (function id []) [ copy 52, copy 54, copy 56, copy 57 ]
-            ⨾ assign 50 (unary invert bool (copy 51))
+            ⨾ assign 50 (unary negate bool (copy 51))
             ⨾ cond (copy 50) invalid skip
             ⨾ assign 11 (operand (constant bool 0))
             ⨾ skip)))
@@ -59,7 +59,7 @@ fixed id = pair 10 65 6 (
     pair 8 62 2 (
       pair 9 64 6 (
         call 60 (function id []) [ copy 62, copy 64, copy 65 ]
-        ⨾ assign 59 (unary invert bool (copy 60))
+        ⨾ assign 59 (unary negate bool (copy 60))
         ⨾ cond (copy 59) invalid skip
         ⨾ assign 11 (operand (constant bool 1))
         ⨾ skip)))
@@ -79,7 +79,7 @@ dispatch a b c d =
     ⨾ cond (copy 45) (stored a) (
         assign 49 (binary eq usize (copy 40) (constant usize 2))
         ⨾ cond (copy 49) (dynamic b)
-            (assign 58 (unary invert bool (copy 11)) ⨾ cond (copy 58) (fixed c) skip ⨾ skip)
+            (assign 58 (unary negate bool (copy 11)) ⨾ cond (copy 58) (fixed c) skip ⨾ skip)
         ⨾ compressed d)
     ⨾ assign 71 (binary ne (int int32) (copy 41) (constant (int int32) 0))
     ⨾ cond (copy 71) (assign 72 (operand (copy 41)) ⨾ return (copy 72) ⨾ skip) skip
@@ -437,8 +437,8 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
         (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
         (conds {c = context fs} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
           (raw-typed small-s type-s) (coded-typed small-d type-d small-f type-f small-c type-c)
-          (sets (borrows (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
-            sets (borrows (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
+          (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
+            sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
               calls
                 (one-pushed (copied refl (one-get (byte omega) no-gets))
                   (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
@@ -447,30 +447,29 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
             (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
             (conds {c = context fs} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
               (build-typed small-d type-d) (reuse-typed small-f type-f)
-              (sets (borrows (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
-                sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                  sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                    constructs {sizes = [ 1, 1 ]}
+              (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
+                (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                  sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    constructs {width = 2} (scalars omega)
                       (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                         one-pushed (copied refl (one-get (second omega omega) no-gets))
                           none-pushed))
-                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-                      (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                        sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                          constructs {sizes = [ 1, 1 ]}
+                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                      (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          constructs {width = 2} (scalars omega)
                             (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                               one-pushed (copied refl (one-get (second omega omega) no-gets))
                                 none-pushed))
                             (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
-                            omega
-                            (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                              sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                                constructs {sizes = [ 1, 1 ]}
+                            (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                              sets (picks omega omega (byte omega)) (second omega omega) refl omega
+                                (constructs {width = 2} (scalars omega)
                                   (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                                     one-pushed (copied refl (one-get (second omega omega) no-gets))
                                       none-pushed))
                                   (place-one (place-one no-sets (byte omega)) (byte omega)) refl
-                                  omega omega
+                                  omega
                                   (calls
                                     (one-pushed (copied refl (one-get (byte omega) no-gets)) (
                                       one-pushed
@@ -485,7 +484,8 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
                                             none-pushed))))
                                     (byte small-d) (place-one no-sets (byte omega)) refl omega
                                     site-d
-                                    (sets (negates (copied refl (one-get (byte omega) no-gets)))
+                                    (sets
+                                      (unary-op invert (copied refl (one-get (byte omega) no-gets)))
                                       (byte omega) refl omega
                                       (conds {c = context fs} {ls' = [ [], [] ]}
                                         (copied refl (one-get (byte omega) no-gets))
@@ -497,42 +497,43 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
                                                 then (global-set (byte omega) refl refl)
                                                   (then (leave {before = []}) end))))))
                                         end
-                                        (unwinds omega
+                                        (unwinds (λ e. omega) omega
                                           (signed (negative omega omega omega λ last. absurd omega))
                                           (byte omega) (positive omega omega λ last. absurd omega)
                                           (byte omega))
                                         done
                                         (assigns
-                                          (falsity (positive omega omega λ last. absurd omega))
+                                          (boolean (positive omega omega λ last. absurd omega)
+                                            omega)
                                           (byte omega) refl omega done))))))))))))))
-              (sets (negates (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
-                conds {c = context fs} {ls' = [ [], [] ]}
+              (sets (unary-op invert (copied refl (one-get (byte omega) no-gets))) (byte omega) refl
+                omega
+                (conds {c = context fs} {ls' = [ [], [] ]}
                   (copied refl (one-get (byte omega) no-gets)) (cache-typed small-f type-f) end
-                  (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                    sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                      constructs {sizes = [ 1, 1 ]}
+                  (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                      constructs {width = 2} (scalars omega)
                         (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                           one-pushed (copied refl (one-get (second omega omega) no-gets))
                             none-pushed))
-                        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-                        (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                          sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                            constructs {sizes = [ 1, 1 ]}
+                        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                        (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                            constructs {width = 2} (scalars omega)
                               (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                                 one-pushed (copied refl (one-get (second omega omega) no-gets))
                                   none-pushed))
                               (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
-                              omega
-                              (sets (picks refl omega (byte omega)) (second omega omega) refl omega
-                                (sets (picks refl omega (byte omega)) (second omega omega) refl
+                              (sets (picks omega omega (byte omega)) (second omega omega) refl omega
+                                (sets (picks omega omega (byte omega)) (second omega omega) refl
                                   omega
-                                  (constructs {sizes = [ 1, 1 ]}
+                                  (constructs {width = 2} (scalars omega)
                                     (one-pushed (copied refl (one-get (second omega omega) no-gets))
                                       (one-pushed
                                         (copied refl (one-get (second omega omega) no-gets))
                                         none-pushed))
                                     (place-one (place-one no-sets (byte omega)) (byte omega)) refl
-                                    omega omega
+                                    omega
                                     (calls
                                       (one-pushed
                                         (copied refl
@@ -546,7 +547,9 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
                                             none-pushed)))
                                       (byte small-f) (place-one no-sets (byte omega)) refl omega
                                       site-f
-                                      (sets (negates (copied refl (one-get (byte omega) no-gets)))
+                                      (sets
+                                        (unary-op invert
+                                          (copied refl (one-get (byte omega) no-gets)))
                                         (byte omega) refl omega
                                         (conds {c = context fs} {ls' = [ [], [] ]}
                                           (copied refl (one-get (byte omega) no-gets))
@@ -560,33 +563,33 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
                                                   then (global-set (byte omega) refl refl)
                                                     (then (leave {before = []}) end))))))
                                           end
-                                          (unwinds omega
+                                          (unwinds (λ e. omega) omega
                                             (signed
                                               (negative omega omega omega λ last. absurd omega))
                                             (byte omega) (positive omega omega λ last. absurd omega)
                                             (byte omega))
                                           done
                                           (assigns
-                                            (truth (positive omega omega λ last. absurd omega))
+                                            (boolean (positive omega omega λ last. absurd omega)
+                                              omega)
                                             (byte omega) refl omega done)))))))))))))
                   done done))
-              (sets (borrows (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
-                sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                  sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                    constructs {sizes = [ 1, 1 ]}
+              (sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
+                (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                  sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    constructs {width = 2} (scalars omega)
                       (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                         one-pushed (copied refl (one-get (second omega omega) no-gets))
                           none-pushed))
-                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-                      (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                        sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                          constructs {sizes = [ 1, 1 ]}
+                      (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                      (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                          constructs {width = 2} (scalars omega)
                             (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                               one-pushed (copied refl (one-get (second omega omega) no-gets))
                                 none-pushed))
                             (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
-                            omega
-                            (sets (borrows (copied refl (one-get (byte omega) no-gets)))
+                            (sets (reborrow (copied refl (one-get (byte omega) no-gets)))
                               (byte omega) refl omega
                               (calls
                                 (one-pushed (copied refl (one-get (byte omega) no-gets)) (
@@ -613,7 +616,7 @@ dispatched {fs = fs} {tail = tail} small type-i small-s type-s small-d type-d sm
                             (then (leave {before = []}) end))))))))
               end
               (assigns (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega (
-                unwinds omega (copied refl (one-get (byte omega) no-gets)) (byte omega)
+                unwinds (λ e. omega) omega (copied refl (one-get (byte omega) no-gets)) (byte omega)
                   (positive omega omega λ last. absurd omega) (byte omega)))
               done
               (computes masked-word (copied refl (one-get (byte omega) no-gets))

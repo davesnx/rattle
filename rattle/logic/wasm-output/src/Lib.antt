@@ -7,7 +7,6 @@ pub mod Words
 pub mod Operators
 pub mod Rules
 pub mod Records
-pub mod Take
 pub mod Linking
 pub mod Runs
 pub mod Constant
@@ -21,7 +20,9 @@ pub mod Allocate
 pub mod Wrapper
 pub mod Decompress
 pub mod Dispatch
+pub mod Take
 pub mod Sequence
 pub mod Slot
 pub mod Fill
 pub mod CompressBound
+pub mod Layouts

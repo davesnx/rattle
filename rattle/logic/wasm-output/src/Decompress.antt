@@ -16,18 +16,21 @@ from RattleWasm.Typing use
     Context, Expression, Labels, Signature, add as plus, aligned, binary-op, block as nested, br,
     const, end, extend-u, get, global-get, global-set, gt-u, i32, i64, if-else, if-then, leave,
     load as get-byte, loop as in-loop, ne as different, next as then, set, tee, trap, wrap
+from RattleWasmOutput.Layouts use Member, part-flag
 from RattleWasmOutput.Linking use Leaf
 from RattleWasmOutput.Operators use
-    Storage, added-word, difference-word, equal-word, less-word, masked-word, more-word,
-    product-word, remainder-word, shifted-word, subtracted-word, sum-word, to-size, unequal-word
+    Aimed, Storage, added-word, bool-view, difference-word, equal-word, less-word, masked-word,
+    more-word, octet, product-word, remainder-word, shift-right, subtracted-word, sum-word, to-size,
+    unequal-word
 from RattleWasmOutput.Rules use
-    Emits, Emitting, FieldStores, FlagField, RecordLayout, Sites, aborts, assigns, blocks, borrows,
-    calls, checks, computes, conds, constructs, converts, copied, deeper, done, exits, falsity,
-    field-store, fields-done, found, framed, loads, loads-flag, loops, moves, no-gets, no-sets,
-    none-pushed, one-get, one-pushed, picks, place-one, puts-record, returns, sets, shift-guard,
-    signed, through, through-pointer, unchanged, unwinds, worded
-from std.Bool use true
+    Emits, Emitting, Encodes, Scatter, Sites, aborts, added, assigns, blocks, boolean, calls,
+    checks, computes, conds, constructs, converts, copied, deeper, done, exits, found, framed,
+    guarded, guarded-compute, load-at, loads, loops, moves, nested as packed, no-gets, no-sets,
+    no-writes, none-pushed, one-get, one-pushed, picks, place-one, put-field, reborrow, returns,
+    scalars, sets, signed, store-fields, through, through-pointer, unchanged, unwinds, worded
+from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
 from std.Option use none
 from std.Path use refl, ◌≡◌
 
@@ -124,8 +127,8 @@ pub read-header : {sites : Sites} {reads writes stacks : Type 0} {code : List �
         suffix
 read-header reads continue =
     assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega (
-      sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-        sets (picks refl omega (byte omega)) (second omega omega) refl omega (
+      sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
           computes difference-word (copied refl (one-get (second omega omega) no-gets))
             (copied refl (one-get (byte omega) no-gets)) (second omega omega) refl omega
             (checks {ls' = [ [ i32 ] ]} subtracted-word
@@ -145,8 +148,8 @@ read-header reads continue =
                     (byte omega) refl omega
                     (assigns (worded (positive omega omega λ last. absurd omega)) (byte omega) refl
                       omega
-                      (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                        sets (picks refl omega (byte omega)) (second omega omega) refl omega (
+                      (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                        sets (picks omega omega (byte omega)) (second omega omega) refl omega (
                           checks {ls' = [ [ i32 ] ]} subtracted-word
                             (copied refl (one-get (second omega omega) no-gets))
                             (copied refl (one-get (byte omega) no-gets)) (second omega omega)
@@ -209,12 +212,12 @@ emits stacks bits window small len continue =
                     then (binary-op add32)
                       (then (global-set (byte omega) refl refl) (then leave end))))))
               end
-              (unwinds omega (signed (negative omega omega omega λ last. absurd omega)) (byte omega)
-                (positive omega omega λ last. absurd omega) (byte omega))
+              (unwinds (λ e. omega) omega (signed (negative omega omega omega λ last. absurd omega))
+                (byte omega) (positive omega omega λ last. absurd omega) (byte omega))
               done continue)))
         (byte omega) (positive omega omega λ last. absurd omega) (byte omega) done)
       (byte omega) (positive omega omega λ last. absurd omega) (byte omega)
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 abbrev pub tests : Body
 tests =
@@ -444,8 +447,8 @@ validated-header continue =
                       (copied refl (one-get (byte omega) no-gets)) end
                       (br {ty = []} (byte omega) refl end) done
                       (exits (byte omega) (through (deeper found))) done))))))
-          (unwinds omega (signed (negative omega omega omega λ last. absurd omega)) (byte omega)
-            (positive omega omega λ last. absurd omega) (byte omega)))
+          (unwinds (λ e. omega) omega (signed (negative omega omega omega λ last. absurd omega))
+            (byte omega) (positive omega omega λ last. absurd omega) (byte omega)))
         done)
       continue
 
@@ -477,27 +480,39 @@ bits-code = [ 32, 8, 32, 43, 54, 0, 0, 32, 8, 32, 44, 54, 0, 4, 32, 8, 32, 45, 5
 abbrev output-code : List ℕ
 output-code = [ 32, 9, 32, 49, 54, 0, 0, 32, 9, 32, 50, 54, 0, 4, 32, 9, 32, 51, 54, 0, 8 ]
 
-write-bits : {rest : List ℕ} → FieldStores 8 43 0 [ 4, 4, 4, 1 ] (bits-code ++ rest) rest
+write-bits : {rest : List ℕ}
+    → Scatter (slots variables) (copy 6) 43 0 false [ 4, 4, 4, 1 ] (bits-code ++ rest) rest
 write-bits =
-    field-store (byte omega) (byte omega) refl omega
-      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-      (field-store (byte omega) (byte omega) refl omega
+    put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+      omega (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (λ e. absurd (cc e))
+      (put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega)
+        refl omega
         (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-        (field-store (byte omega) (byte omega) refl omega
+        (λ e. absurd (cc e))
+        (put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega)
+          refl omega
           (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-          (field-store (byte omega) (byte omega) refl omega
+          (λ e. absurd (cc e))
+          (put-field {op = 58} {rev = false} (copied refl (one-get (byte omega) no-gets))
+            (byte omega) refl omega
             (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-            fields-done)))
+            (λ e. absurd (cc e)) no-writes)))
 
-write-window : {rest : List ℕ} → FieldStores 9 49 0 [ 4, 4, 4 ] (output-code ++ rest) rest
+write-window : {rest : List ℕ}
+    → Scatter (slots variables) (copy 7) 49 0 false [ 4, 4, 4 ] (output-code ++ rest) rest
 write-window =
-    field-store (byte omega) (byte omega) refl omega
-      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-      (field-store (byte omega) (byte omega) refl omega
+    put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega) refl
+      omega (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (λ e. absurd (cc e))
+      (put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega)
+        refl omega
         (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-        (field-store (byte omega) (byte omega) refl omega
+        (λ e. absurd (cc e))
+        (put-field {op = 54} {rev = false} (copied refl (one-get (byte omega) no-gets)) (byte omega)
+          refl omega
           (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-          fields-done))
+          (λ e. absurd (cc e)) no-writes))
 
 abbrev pub payload-code : ℕ → ℕ → List ℕ
 payload-code i j =
@@ -519,8 +534,9 @@ pub sliced :
     → sites.0 (function len [ known 0 ]) i [ 2 ] 1
     → sites.0 (function slice []) j [ 2, 2 ] 2
     → stacks
-    → RecordLayout (generic 3) [ 4, 4, 4, 1 ] sites.1.1
-    → RecordLayout (generic 4) [ 4, 4, 4 ] sites.1.1
+    → (Aimed sites.1.1
+        → Encodes sites.1.1 (deref (copy 6) (generic 3)) (copy 6) false [ 4, 4, 4, 1 ])
+    → (Aimed sites.1.1 → Encodes sites.1.1 (deref (copy 7) (generic 4)) (copy 7) false [ 4, 4, 4 ])
     → Emitting 1 sites reads writes stacks (slots variables) 147 32 [] rest code suffix
     → Emitting 1 sites reads writes stacks
         (slots variables)
@@ -535,51 +551,51 @@ sliced small fits measure subrange stack bits out continue =
       (checks {ls' = [ [ i32 ] ]} subtracted-word (copied refl (one-get (byte omega) no-gets))
         (worded (positive omega omega λ last. absurd omega)) (second omega omega)
         (second omega omega) overflow (second omega omega) (byte omega) refl omega omega omega
-        (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-          sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-            constructs {sizes = [ 1, 1 ]}
+        (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+          sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+            constructs {width = 2} (scalars omega)
               (one-pushed (copied refl (one-get (second omega omega) no-gets))
                 (one-pushed (copied refl (one-get (second omega omega) no-gets)) none-pushed))
-              (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-              (constructs {sizes = [ 1, 1 ]}
+              (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+              (constructs {width = 2} (scalars omega)
                 (one-pushed (worded (positive omega omega λ last. absurd omega))
                   (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
-                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
+                (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
                 (calls
                   (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) (
                     one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
                       none-pushed))
                   (byte fits) (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
                   subrange
-                  (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                    sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                      constructs {sizes = [ 1, 1 ]}
+                  (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                    sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                      constructs {width = 2} (scalars omega)
                         (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                           one-pushed (copied refl (one-get (second omega omega) no-gets))
                             none-pushed))
-                        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-                        (constructs {sizes = [ 2, 1, 1 ]}
+                        (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                        (constructs {sizes = [ 2, 1, 1 ]} (packed omega)
                           (one-pushed
                             (copied refl (one-get (byte omega) (one-get (byte omega) no-gets)))
                             (one-pushed (worded (positive omega omega λ last. absurd omega)) (
-                              one-pushed (falsity (positive omega omega λ last. absurd omega))
+                              one-pushed (boolean (positive omega omega λ last. absurd omega) omega)
                                 none-pushed)))
                           (place-one
                             (place-one (place-one (place-one no-sets (byte omega)) (byte omega))
                               (byte omega))
                             (byte omega))
-                          refl omega omega
-                          (puts-record {dest = 6} {source = 34} {ty = generic 3} stack bits refl
-                            refl omega write-bits
-                            (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                              sets (picks refl omega (byte omega)) (second omega omega) refl omega (
-                                constructs {sizes = [ 1, 1 ]}
+                          refl omega
+                          (store-fields {dest = copy 6} {source = 34} stack bits refl omega
+                            write-bits
+                            (sets (picks omega omega (byte omega)) (second omega omega) refl omega (
+                              sets (picks omega omega (byte omega)) (second omega omega) refl omega
+                                (constructs {width = 2} (scalars omega)
                                   (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
                                     one-pushed (copied refl (one-get (second omega omega) no-gets))
                                       none-pushed))
                                   (place-one (place-one no-sets (byte omega)) (byte omega)) refl
-                                  omega omega
-                                  (constructs {sizes = [ 2, 1 ]}
+                                  omega
+                                  (constructs {sizes = [ 2, 1 ]} (packed omega)
                                     (one-pushed
                                       (copied refl
                                         (one-get (byte omega) (one-get (byte omega) no-gets)))
@@ -589,9 +605,9 @@ sliced small fits measure subrange stack bits out continue =
                                     (place-one
                                       (place-one (place-one no-sets (byte omega)) (byte omega))
                                       (byte omega))
-                                    refl omega omega
-                                    (puts-record {dest = 7} {source = 36} {ty = generic 4} stack out
-                                      refl refl omega write-window continue))))))))))))))))
+                                    refl omega
+                                    (store-fields {dest = copy 7} {source = 36} stack out refl omega
+                                      write-window continue))))))))))))))))
 
 abbrev pub setup : FunctionId → Body → Body
 setup zeros rest =
@@ -636,8 +652,8 @@ initialized small fits lengths symbols continue =
             (worded (positive omega omega λ last. absurd omega)) (byte omega) refl omega
             (calls (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed) (byte fits)
               (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega symbols
-              (assigns (falsity (positive omega omega λ last. absurd omega)) (byte omega) refl omega
-                continue)))))
+              (assigns (boolean (positive omega omega λ last. absurd omega) omega) (byte omega) refl
+                omega continue)))))
 
 abbrev pub block-tests : Body
 block-tests =
@@ -726,7 +742,7 @@ block-test = nested {ty = none} malformed end
 tested : {sites : Sites} {reads writes stacks : Type 0} {rest : Body} {code tail : List ℕ}
     → reads
     → stacks
-    → FlagField (generic 3) 2 12 sites.1.1
+    → Member sites.1.1 3 2 part-flag 12
     → Emitting 1 sites reads writes stacks (slots variables) 147 32 [ true, true ] rest code tail
     → Emitting 1 sites reads writes stacks
         (slots variables)
@@ -740,9 +756,9 @@ tested may access layout continue =
       (blocks {c = inside} {ls' = [ [], [] ]} malformed
         (blocks {c = inside} {ls' = [ [], [] ]} reserved
           (blocks {c = inside} {ls' = [ [], [] ]} failed
-            (loads-flag {ty = generic 3} {field = 2} {off = 12} may access layout
-              (copied refl (one-get (byte omega) no-gets))
-              (positive omega omega λ last. absurd omega)
+            (load-at {off = 12} access octet bool-view (λ _. layout (copy 6))
+              (added (copied refl (one-get (byte omega) no-gets))
+                (positive omega omega λ last. absurd omega))
               (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
               (byte omega) refl omega
               (conds {c = inside} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
@@ -753,8 +769,8 @@ tested may access layout continue =
               (conds {c = inside} {ls' = [ [], [] ]} (copied refl (one-get (byte omega) no-gets))
                 end (br {ty = []} (byte omega) refl end) done
                 (exits (byte omega) (through (deeper found))) done)))
-          (unwinds omega (signed (negative omega omega omega λ last. absurd omega)) (byte omega)
-            (positive omega omega λ last. absurd omega) (byte omega)))
+          (unwinds (λ e. omega) omega (signed (negative omega omega omega λ last. absurd omega))
+            (byte omega) (positive omega omega λ last. absurd omega) (byte omega)))
         done)
       continue
 
@@ -794,7 +810,7 @@ pub started :
     → sites.0 (function read-bits []) i [ 1, 1 ] 1
     → reads
     → stacks
-    → FlagField (generic 3) 2 12 sites.1.1
+    → Member sites.1.1 3 2 part-flag 12
     → LoopRest sites reads writes stacks i rest finish code
     → Emitting 1 sites reads writes stacks
         (slots variables)
@@ -805,16 +821,17 @@ pub started :
 started fits read-bits may access layout continue =
     blocks (in-loop {ty = none} continue.3 end)
       (loops continue.3 (
-        sets (borrows (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
+        sets (reborrow (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega (
           calls
             (one-pushed (copied refl (one-get (byte omega) no-gets))
               (one-pushed (worded (positive omega omega λ last. absurd omega)) none-pushed))
             (byte fits) (place-one no-sets (byte omega)) refl omega read-bits
-            (shift-guard {n = 1} {ls' = []} omega (positive omega omega λ last. absurd omega)
-              (positive omega omega λ last. absurd omega) overflow
-              (computes shifted-word (copied refl (one-get (byte omega) no-gets))
-                (signed (positive omega omega λ last. absurd omega)) (byte omega) refl omega
-                (tested may access layout continue.4))))))
+            (guarded-compute
+              (guarded {ls' = []} (inr refl) (inl refl)
+                (signed (positive omega omega λ last. absurd omega)) overflow)
+              shift-right (copied refl (one-get (byte omega) no-gets))
+              (signed (positive omega omega λ last. absurd omega)) (byte omega) refl omega
+              (tested may access layout continue.4)))))
       continue.5
 
 abbrev pub range-body : Body
@@ -884,14 +901,14 @@ pub range-leaf : {m : Module} {i : ℕ} {f : Function} → Subrange m i f → Le
 range-leaf checked = (range-signature, range-entry,
     [ 2, 2 ] ++ repeat 5 1 ++ [ 0 ] ++ repeat 5 1 ++ [ 2 ] ++ repeat 8 1, checked.0, refl, refl,
     λ sites. rw checked.1 (
-      sets (picks refl omega (byte omega)) (byte omega) refl omega (
-        sets (picks refl omega (byte omega)) (byte omega) refl omega (
+      sets (picks omega omega (byte omega)) (byte omega) refl omega (
+        sets (picks omega omega (byte omega)) (byte omega) refl omega (
           computes more-word (copied refl (one-get (byte omega) no-gets))
             (copied refl (one-get (byte omega) no-gets)) (byte omega) refl omega
             (conds {c = range-context} {ls' = []} (copied refl (one-get (byte omega) no-gets))
               (then (trap {after = []}) (then trap end)) end aborts done
-              (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                sets (picks refl omega (byte omega)) (byte omega) refl omega (
+              (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                sets (picks omega omega (byte omega)) (byte omega) refl omega (
                   checks {ls' = []} subtracted-word (copied refl (one-get (byte omega) no-gets))
                     (copied refl (one-get (byte omega) no-gets)) (byte omega) (byte omega)
                     range-trap (byte omega) (byte omega) refl omega omega omega
@@ -946,10 +963,10 @@ range-leaf checked = (range-signature, range-entry,
                                                             then (get (byte omega) refl)
                                                             (then (set (byte omega) refl) end)))))))
                                                             )))))))))))))))))))))))))))))))))))
-                        (sets (picks refl omega (byte omega)) (byte omega) refl omega done)
-                        (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                          sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                            sets (picks refl omega (byte omega)) (byte omega) refl omega (
+                        (sets (picks omega omega (byte omega)) (byte omega) refl omega done)
+                        (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                          sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                            sets (picks omega omega (byte omega)) (byte omega) refl omega (
                               checks {ls' = []} subtracted-word
                                 (copied refl (one-get (byte omega) no-gets))
                                 (copied refl (one-get (byte omega) no-gets)) (byte omega)
@@ -964,31 +981,30 @@ range-leaf checked = (range-signature, range-entry,
                                     (moves (copied refl (one-get (byte omega) no-gets))
                                       (copied refl (one-get (byte omega) no-gets)))
                                     (byte omega) refl omega
-                                    (sets (borrows (copied refl (one-get (byte omega) no-gets)))
+                                    (sets (reborrow (copied refl (one-get (byte omega) no-gets)))
                                       (byte omega) refl omega
                                       (assigns (copied refl (one-get (byte omega) no-gets))
                                         (byte omega) refl omega done))))))))
-                        (constructs {sizes = [ 1, 1 ]}
+                        (constructs {width = 2} (scalars omega)
                           (one-pushed (copied refl (one-get (byte omega) no-gets))
                             (one-pushed (copied refl (one-get (byte omega) no-gets)) none-pushed))
-                          (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega omega
-                          (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                            sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                              constructs {sizes = [ 1, 1 ]}
+                          (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
+                          (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                            sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                              constructs {width = 2} (scalars omega)
                                 (one-pushed (copied refl (one-get (byte omega) no-gets)) (
                                   one-pushed (copied refl (one-get (byte omega) no-gets))
                                     none-pushed))
                                 (place-one (place-one no-sets (byte omega)) (byte omega)) refl omega
-                                omega
-                                (sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                                  sets (picks refl omega (byte omega)) (byte omega) refl omega (
-                                    constructs {sizes = [ 1, 1 ]}
+                                (sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                                  sets (picks omega omega (byte omega)) (byte omega) refl omega (
+                                    constructs {width = 2} (scalars omega)
                                       (one-pushed (copied refl (one-get (byte omega) no-gets)) (
                                         one-pushed (copied refl (one-get (byte omega) no-gets))
                                           none-pushed))
                                       (place-one (place-one no-sets (byte omega)) (byte omega)) refl
-                                      omega omega
-                                      (returns (
-                                        copied refl (
+                                      omega
+                                      (returns (λ e. omega)
+                                        (copied refl (
                                           one-get (byte omega)
                                             (one-get (byte omega) no-gets)))))))))))))))))))))

@@ -8,10 +8,13 @@ from Prim.Native.Nat use ℕ, ◌≤◌
 from RattleDenotation.Context use Context as Running
 from RattleDenotation.Denotation use run_function
 from RattleDenotation.Program use Program
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout.Shapes use aggregate_layout, array_shape
 from RattleLanguage.Syntax use
-    Function, assign, cast, constant, copy, deref, int, load, operand, raw_pointer, return, skip,
-    store, u16, u32, u8, with_storage, ◌⨾◌
-from RattleLanguage.Target use Target as Platform
+    Function, Place, array, assign, cast, constant, copy, deref, field_of, int, load, operand,
+    raw_pointer, return, skip, store, u16, u32, u8, with_storage, ◌⨾◌
+from RattleLanguage.Target use Target as Platform, wasm_js
+from RattleLanguage.Types use array_of, scalar
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 from RattleWasm.Binary use byte, continued, more, positive, terminal, terminal64
@@ -31,11 +34,12 @@ from RattleWasm.Typing use
 from RattleWasmOutput.First use stack-base
 from RattleWasmOutput.Host use Bytewise
 from RattleWasmOutput.Linking use passed-at
-from RattleWasmOutput.Operators use Aimed, byte-storage, full, half
+from RattleWasmOutput.Operators use
+    Aimed, Locates, byte-storage, full, half, member, numeric, root-place, store-number
 from RattleWasmOutput.Rules use
-    Emits, Sites, assigns, bytely, casts, copied, counted, done, framed, function-lands, loads,
-    loads-wide, narrows, no-gets, none-passed, one-get, one-passed, puts, puts-wide, returns, sets,
-    through-pointer
+    Emits, Sites, added, assigns, bytely, casts, copied, counted, done, framed, function-lands,
+    immediate, load-at, loads, loads-wide, narrows, no-gets, none-passed, one-get, one-passed, puts,
+    puts-wide, returns, sets, store-at, through-pointer
 from RattleWasmOutput.Runs use Ends
 from RattleWasmOutput.Stack use Stacked, stacked-backs, stacked-keep, stacked-ops, stacked-reserve
 from RattleWasmOutput.Words use word, word-words
@@ -131,7 +135,7 @@ slot-emits {sites} =
                 (sets (casts (copied refl (one-get (byte omega) no-gets))) (byte omega) refl omega
                   done))))))
       (byte omega) (positive omega omega λ last. absurd omega) (byte omega)
-      (returns (copied refl (one-get (byte omega) no-gets)))
+      (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets)))
 
 pub wide-access : {sites : Sites}
     → Emits 1 sites ⊥ ⊥
@@ -160,7 +164,46 @@ wide-access =
           (puts-wide tt full (copied refl (one-get (byte omega) no-gets))
             (copied refl (one-get (byte omega) no-gets))
             (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
-            (returns (copied refl (one-get (byte omega) no-gets))))))
+            (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))))
+
+abbrev field : Place
+field = field_of (deref (copy 0) (array (int u32) 4)) 0 3
+
+last-word : (ctx : Running)
+    → ctx.declarations.limits.max_type_depth ≡ 1
+    → Aimed ctx
+    → Locates ctx field (copy 0) (scalar (int u32)) 12
+last-word ctx deep aimed =
+    let own = array_of (scalar (int u32)) 4 in
+    let layout = int_layout wasm_js u32 in
+    let shape = array_shape layout 4 in
+    member {ctx = ctx} {place = deref (copy 0) (array (int u32) 4)} {src = copy 0} {own = own}
+      {field = scalar (int u32)} {off = 0} {index = 3} {layout = aggregate_layout wasm_js own shape}
+      {shape = shape} {entry = record { offset = 12; layout = layout }}
+      {variants = [ [ scalar (int u32), scalar (int u32), scalar (int u32), scalar (int u32) ] ]}
+      (root-place {ctx = ctx} {ty = array (int u32) 4} {own = own} {src = copy 0} refl)
+      (rw (aimed, deep) refl) (rw (aimed, deep) refl) refl refl refl
+
+pub field-access : {sites : Sites}
+    → sites.1.1.declarations.limits.max_type_depth ≡ 1
+    → Emits 1 sites ⊥ ⊥
+        (Unit {0})
+        [ 1, 1 ]
+        2 []
+        (store field (copy 1) ⨾ assign 1 (load field) ⨾ return (copy 1) ⨾ skip)
+        [ 32, 0, 32, 1, 54, 0, 12, 32, 0, 65, 12, 106, 40, 0, 0, 33, 1, 32, 1, 15, 0, 11 ]
+        []
+field-access {sites = sites} deep =
+    store-at {path = field} {off = 12} {dest = copy 0} tt full store-number
+      (last-word sites.1.1 deep) (immediate (copied refl (one-get (byte omega) no-gets)))
+      (copied refl (one-get (byte omega) no-gets))
+      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (load-at {path = field} {off = 12} {source = copy 0} tt full numeric
+        (last-word sites.1.1 deep)
+        (added (copied refl (one-get (byte omega) no-gets))
+          (positive omega omega λ last. absurd omega))
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (byte omega) refl omega (returns (λ e. omega) (copied refl (one-get (byte omega) no-gets))))
 
 abbrev sections : List ℕ
 sections =
