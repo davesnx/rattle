@@ -9,7 +9,7 @@ use mir::Mode::{Strict, Wrapping};
 use mir::Operand::{Constant, Copy};
 use mir::Rvalue::{AddressOf, Binary, Cast, Construct, Extract, Load, Operand};
 use mir::Statement::{
-    Abort, Assign, Block, Bulk, Call, Cond, Exit, Return, Unreachable, WithStorage,
+    Abort, Assign, Block, Bulk, Call, Cond, Exit, Return, Store, Unreachable, WithStorage,
 };
 use mir::Ty::{Int, NonNull, RawPointer, Unit, Usize};
 use mir::{
@@ -1239,6 +1239,61 @@ fn payload_body(mut body: Body<'_>, len: ItemId, slice: ItemId) -> Option<Body<'
     if bits.next().is_some() {
         return None;
     }
+    let Store(
+        Place {
+            pointer: Copy(6),
+            ty: Ty::Term(3),
+            mut projections,
+        },
+        Copy(34),
+    ) = body.next()?
+    else {
+        return None
+    };
+    if projections.next().is_some() {
+        return None;
+    }
+    let Assign(107, Extract(Copy(1), 0, 1)) = body.next()? else {
+        return None
+    };
+    let Assign(105, Extract(Copy(1), 0, 0)) = body.next()? else {
+        return None
+    };
+    let Assign(35, Construct(Ty::Term(2), 0, mut output)) = body.next()? else {
+        return None
+    };
+    let Copy(105) = output.next()? else {
+        return None
+    };
+    let Copy(107) = output.next()? else {
+        return None
+    };
+    let Assign(36, Construct(Ty::Term(4), 0, mut window)) = body.next()? else {
+        return None
+    };
+    let Copy(35) = window.next()? else {
+        return None
+    };
+    let Constant(Usize, 0) = window.next()? else {
+        return None
+    };
+    if output.next().is_some() || window.next().is_some() {
+        return None;
+    }
+    let Store(
+        Place {
+            pointer: Copy(7),
+            ty: Ty::Term(4),
+            projections: mut tail,
+        },
+        Copy(36),
+    ) = body.next()?
+    else {
+        return None
+    };
+    if tail.next().is_some() {
+        return None;
+    }
     Some(body)
 }
 
@@ -1759,6 +1814,87 @@ fn decoder_code(code: &[u8], index: usize, slice: u8) -> Option<&[u8]>
         44,
         33,
         43,
+        32,
+        8,
+        32,
+        43,
+        54,
+        0,
+        0,
+        32,
+        8,
+        32,
+        44,
+        54,
+        0,
+        4,
+        32,
+        8,
+        32,
+        45,
+        54,
+        0,
+        8,
+        32,
+        8,
+        32,
+        46,
+        58,
+        0,
+        12,
+        32,
+        3,
+        33,
+        139,
+        1,
+        32,
+        2,
+        33,
+        137,
+        1,
+        32,
+        137,
+        1,
+        32,
+        139,
+        1,
+        33,
+        48,
+        33,
+        47,
+        32,
+        47,
+        32,
+        48,
+        65,
+        0,
+        33,
+        51,
+        33,
+        50,
+        33,
+        49,
+        32,
+        9,
+        32,
+        49,
+        54,
+        0,
+        0,
+        32,
+        9,
+        32,
+        50,
+        54,
+        0,
+        4,
+        32,
+        9,
+        32,
+        51,
+        54,
+        0,
+        8,
     ];
     let suffix = [
         35, 0, 65, 16, 106, 36, 0, 35, 0, 65, 16, 106, 36, 0, 32, 4, 15, 0, 11,

@@ -6,7 +6,7 @@ from RattleLanguage.Options use repeat
 from RattleLanguage.Syntax use
     Body, Function, FunctionId, abort, add, address_of, assign, binary, bit_and, block, bool, call,
     cast, cond, constant, construct, copy, deref, eq, exit, extract, function, further, generic, gt,
-    i32 as int32, int, known, load, lt, mul, ne, operand, rem, return, skip, strict, sub, u8,
+    i32 as int32, int, known, load, lt, mul, ne, operand, rem, return, skip, store, strict, sub, u8,
     unreachable, user_abort, usize, with_storage, ◌⨾◌
 from RattleWasm.Binary use Unsigned, byte, continued, more, negative, positive, terminal, terminal64
 from RattleWasm.Machine use Callee
@@ -21,10 +21,11 @@ from RattleWasmOutput.Operators use
     Storage, added-word, difference-word, equal-word, less-word, masked-word, more-word,
     product-word, remainder-word, subtracted-word, to-size, unequal-word
 from RattleWasmOutput.Rules use
-    Emits, Emitting, Sites, aborts, assigns, blocks, borrows, calls, checks, computes, conds,
-    constructs, converts, copied, deeper, done, exits, falsity, found, framed, loads, moves,
-    no-gets, no-sets, none-pushed, one-get, one-pushed, picks, place-one, returns, sets, signed,
-    through, through-pointer, unchanged, unwinds, worded
+    Emits, Emitting, FieldStores, RecordLayout, Sites, aborts, assigns, blocks, borrows, calls,
+    checks, computes, conds, constructs, converts, copied, deeper, done, exits, falsity,
+    field-store, fields-done, found, framed, loads, moves, no-gets, no-sets, none-pushed, one-get,
+    one-pushed, picks, place-one, puts-record, returns, sets, signed, through, through-pointer,
+    unchanged, unwinds, worded
 from std.Bool use true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none
@@ -461,14 +462,54 @@ payload len slice rest =
     ⨾ assign 105 (extract (copy 31) 0 0)
     ⨾ assign 30 (construct (generic 1) 0 [ copy 105, copy 107 ])
     ⨾ assign 34 (construct (generic 3) 0 [ copy 30, constant usize 0, constant bool 0 ])
+    ⨾ store (deref (copy 6) (generic 3)) (copy 34)
+    ⨾ assign 107 (extract (copy 1) 0 1)
+    ⨾ assign 105 (extract (copy 1) 0 0)
+    ⨾ assign 35 (construct (generic 2) 0 [ copy 105, copy 107 ])
+    ⨾ assign 36 (construct (generic 4) 0 [ copy 35, constant usize 0 ])
+    ⨾ store (deref (copy 7) (generic 4)) (copy 36)
     ⨾ rest
 
+abbrev bits-code : List ℕ
+bits-code = [ 32, 8, 32, 43, 54, 0, 0, 32, 8, 32, 44, 54, 0, 4, 32, 8, 32, 45, 54, 0, 8, 32, 8, 32,
+    46, 58, 0, 12 ]
+
+abbrev output-code : List ℕ
+output-code = [ 32, 9, 32, 49, 54, 0, 0, 32, 9, 32, 50, 54, 0, 4, 32, 9, 32, 51, 54, 0, 8 ]
+
+write-bits : {rest : List ℕ} → FieldStores 8 43 0 [ 4, 4, 4, 1 ] (bits-code ++ rest) rest
+write-bits =
+    field-store (byte omega) (byte omega) refl omega
+      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (field-store (byte omega) (byte omega) refl omega
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (field-store (byte omega) (byte omega) refl omega
+          (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+          (field-store (byte omega) (byte omega) refl omega
+            (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+            fields-done)))
+
+write-window : {rest : List ℕ} → FieldStores 9 49 0 [ 4, 4, 4 ] (output-code ++ rest) rest
+write-window =
+    field-store (byte omega) (byte omega) refl omega
+      (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+      (field-store (byte omega) (byte omega) refl omega
+        (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+        (field-store (byte omega) (byte omega) refl omega
+          (aligned (byte omega) omega omega (terminal64 omega omega λ last. absurd omega) omega)
+          fields-done))
+
 abbrev pub payload-code : ℕ → ℕ → List ℕ
-payload-code i j = [ 32, 0, 32, 1, 16, i, 33, 34, 32, 34, 173, 65, 4, 173, 125, 34, 146, 1, 167,
-    173, 32, 146, 1, 82, 4, 64, 0, 11, 32, 146, 1, 167, 33, 7, 32, 1, 33, 139, 1, 32, 0, 33, 137, 1,
-    32, 137, 1, 32, 139, 1, 33, 40, 33, 39, 65, 2, 32, 7, 33, 42, 33, 41, 32, 41, 32, 42, 32, 39,
-    32, 40, 16, j, 33, 38, 33, 37, 32, 38, 33, 139, 1, 32, 37, 33, 137, 1, 32, 137, 1, 32, 139, 1,
-    33, 36, 33, 35, 32, 35, 32, 36, 65, 0, 65, 0, 33, 46, 33, 45, 33, 44, 33, 43 ]
+payload-code i j =
+    [ 32, 0, 32, 1, 16, i, 33, 34, 32, 34, 173, 65, 4, 173, 125, 34, 146, 1, 167, 173, 32, 146, 1,
+      82, 4, 64, 0, 11, 32, 146, 1, 167, 33, 7, 32, 1, 33, 139, 1, 32, 0, 33, 137, 1, 32, 137, 1,
+      32, 139, 1, 33, 40, 33, 39, 65, 2, 32, 7, 33, 42, 33, 41, 32, 41, 32, 42, 32, 39, 32, 40, 16,
+      j, 33, 38, 33, 37, 32, 38, 33, 139, 1, 32, 37, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 36, 33,
+      35, 32, 35, 32, 36, 65, 0, 65, 0, 33, 46, 33, 45, 33, 44, 33, 43 ]
+    ++ bits-code
+    ++ [ 32, 3, 33, 139, 1, 32, 2, 33, 137, 1, 32, 137, 1, 32, 139, 1, 33, 48, 33, 47, 32, 47, 32,
+        48, 65, 0, 33, 51, 33, 50, 33, 49 ]
+    ++ output-code
 
 pub sliced :
     {sites : Sites} {reads writes stacks : Type 0} {code : List ℕ} {rest : Body}
@@ -477,6 +518,9 @@ pub sliced :
     → j < 128
     → sites.0 (function len [ known 0 ]) i [ 2 ] 1
     → sites.0 (function slice []) j [ 2, 2 ] 2
+    → stacks
+    → RecordLayout (generic 3) [ 4, 4, 4, 1 ] sites.1.1
+    → RecordLayout (generic 4) [ 4, 4, 4 ] sites.1.1
     → Emitting 1 sites reads writes stacks (slots variables) 147 32 [] rest code suffix
     → Emitting 1 sites reads writes stacks
         (slots variables)
@@ -484,7 +528,7 @@ pub sliced :
         (payload len slice rest)
         (payload-code i j ++ code)
         suffix
-sliced small fits measure subrange continue =
+sliced small fits measure subrange stack bits out continue =
     calls
       (one-pushed (copied refl (one-get (byte omega) (one-get (byte omega) no-gets))) none-pushed)
       (byte small) (place-one no-sets (byte omega)) refl omega measure
@@ -524,7 +568,30 @@ sliced small fits measure subrange continue =
                             (place-one (place-one (place-one no-sets (byte omega)) (byte omega))
                               (byte omega))
                             (byte omega))
-                          refl omega omega continue))))))))))
+                          refl omega omega
+                          (puts-record {dest = 6} {source = 34} {ty = generic 3} stack bits refl
+                            refl omega write-bits
+                            (sets (picks refl omega (byte omega)) (second omega omega) refl omega (
+                              sets (picks refl omega (byte omega)) (second omega omega) refl omega (
+                                constructs {sizes = [ 1, 1 ]}
+                                  (one-pushed (copied refl (one-get (second omega omega) no-gets)) (
+                                    one-pushed (copied refl (one-get (second omega omega) no-gets))
+                                      none-pushed))
+                                  (place-one (place-one no-sets (byte omega)) (byte omega)) refl
+                                  omega omega
+                                  (constructs {sizes = [ 2, 1 ]}
+                                    (one-pushed
+                                      (copied refl
+                                        (one-get (byte omega) (one-get (byte omega) no-gets)))
+                                      (one-pushed
+                                        (worded (positive omega omega λ last. absurd omega))
+                                        none-pushed))
+                                    (place-one
+                                      (place-one (place-one no-sets (byte omega)) (byte omega))
+                                      (byte omega))
+                                    refl omega omega
+                                    (puts-record {dest = 7} {source = 36} {ty = generic 4} stack out
+                                      refl refl omega write-window continue))))))))))))))))
 
 abbrev pub range-body : Body
 range-body =

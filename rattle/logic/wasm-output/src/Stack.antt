@@ -5,9 +5,9 @@
 -- are in linear memory at the block's addresses, and the stack pointer is under the live stack
 -- blocks.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLanguage.Bytes use
-    Bytes, digits, from_offset, in_range, is_inside, overlap, overwrite, range, read_digits
+    Bytes, from_offset, in_range, is_inside, overlap, overwrite, range, read_digits
 from RattleLanguage.MemoryOp use map_pages
 from RattleLanguage.Options use all, any
 from RattleLanguage.Target use Target, address_space
@@ -21,7 +21,8 @@ from RattleMemory.Result use
 from RattleWasm.Machine use Store, blank, bytes-of, copy-of, fill-of, little, pages as page-count
 from RattleWasmOutput.Host use Bytewise, buffer, cell, host-memory, passed-buffer, there
 from RattleWasmOutput.Rules use
-    Backs, Copies, Fills, Keeps, ReadsDigits, Releases, Reserves, StackOps, WritesDigits
+    Backs, Copies, Fills, Keeps, ReadsDigits, Releases, Reserves, StackOps, WritesFields, digit-at,
+    digit-length, packed, scatter, total
 from RattleWasmOutput.Runs use
     Matches, Request, consumed, cost, cursor as next-page, heap-end, reserved-for, stack-top, used
 from native.Bool use eqb, ltb
@@ -632,45 +633,60 @@ stacked-read st mem pointer size bytes b good positive read did =
         did in
     (inside, r.0, r.1)
 
-digit-length : (size b : ℕ) → length (bytes-of size b) ≡ size
-digit-length zero b = refl
-digit-length (suc n) b = ap suc (digit-length n (b / 256))
-
-digit-at : (size b i : ℕ)
-    → i < size
-    → (v : ℕ) × (get_elem? (bytes-of size b) i ≡ some v)
-      × (digits b no_provenance i ≡ byte v no_provenance)
-      × (v < 256)
-digit-at zero b i lt = absurd omega
-digit-at (suc n) b zero lt = (b % 256, refl, refl, omega)
-digit-at (suc n) b (suc i) lt = digit-at n (b / 256) i omega
-
-stacked-digits : {extra : List ℕ} → WritesDigits (Stacked extra)
-stacked-digits st mem mem' pointer size b good positive stored =
-    let a = pointer.address in
-    let raw = bytes-of size b in
-    let len = digit-length size b in
-    let lin = (take a st.memory ++ raw) ++ drop (a + size) st.memory in
-    let at : a + size ≤ length st.memory
-        → (i : ℕ)
+scattered : (ns ws : List ℕ) (a : ℕ) (st : Store)
+    → a + total ns ≤ length st.memory
+    → Bytewise st
+    → (length (scatter ns ws a st.memory) ≡ length st.memory)
+      × Bytewise (record st { memory = scatter ns ws a st.memory })
+      × ((i : ℕ)
+          → in_range (range a (total ns)) i ≡ false
+          → get_elem? (scatter ns ws a st.memory) i ≡ get_elem? st.memory i)
+      × ((i v : ℕ)
+          → get_elem? (packed ns ws) i ≡ some v
+          → get_elem? (scatter ns ws a st.memory) (a + i) ≡ some v)
+scattered [] ws a st fits good = (refl, good, λ _ _. refl, λ i v has. absurd (grind has))
+scattered (n ∷ ns) [] a st fits good = (refl, good, λ _ _. refl, λ i v has. absurd (grind has))
+scattered (n ∷ ns) (x ∷ xs) a st fits good =
+    let raw = bytes-of n x in
+    let len = digit-length n x in
+    let lin = (take a st.memory ++ raw) ++ drop (a + n) st.memory in
+    let at : (i : ℕ)
         → get_elem? lin i
-          ≡ cond (in_range (range a size) i) (get_elem? raw (i - a)) (get_elem? st.memory i) =
-      λ inside i. grind (lengths, elements, len, inside, get_elem?-eq-get_or raw 0,
+          ≡ cond (in_range (range a n) i) (get_elem? raw (i - a)) (get_elem? st.memory i) =
+      λ i. grind (lengths, elements, len, fits, get_elem?-eq-get_or raw 0,
         get_elem?-eq-get_or lin 0, get_elem?-eq-get_or st.memory 0) in
-    let write =
-      stacked-write st mem mem' pointer size (digits b no_provenance) lin good positive
-        (unaligned a size _ stored)
-        λ inside. (omega (len, inside, lengths),
-          λ i c has.
-            let small : in_range (range a size) i ≡ true → c < 256 = λ yes.
-              let d = digit-at size b (i - a) (grind yes) in
-              grind (yes, at inside i, d.1, d.3, has) in
-            grind (small, good.3 i c, has, at inside i),
-          λ i no. grind (at inside i, no),
+    let same : length lin ≡ length st.memory = omega (len, fits, lengths) in
+    let step =
+      scattered ns xs (a + n) (record st { memory = lin }) (omega (same, fits))
+        λ i c has.
+          let small : in_range (range a n) i ≡ true → c < 256 =
+            λ yes. let d = digit-at n x (i - a) (grind yes) in grind (yes, at i, d.1, d.3, has) in
+          grind (small, good i c, has, at i) in
+    (step.0 ∙ same, step.1, λ i no. step.2 i (grind no) ∙ grind (no, at i),
+      λ i v has.
+        let full : get_elem? (raw ++ packed ns xs) i ≡ some v = has in
+        let first : i < n → get_elem? (scatter ns xs (a + n) lin) (a + i) ≡ some v = λ lt.
+          step.2 _ (grind lt)
+          ∙ grind (lt, at (a + i), elements, full, len, get_elem?-eq-get_or raw 0,
+              get_elem?-eq-get_or (raw ++ packed ns xs) 0) in
+        let later : n ≤ i → get_elem? (scatter ns xs (a + n) lin) (a + i) ≡ some v = λ le.
+          let shift : a + n + (i - n) ≡ a + i = omega le in
+          rw shift at (
+            step.3 (i - n) v (
+              grind (le, elements, lengths, len, full, get_elem?-eq-get_or (packed ns xs) 0,
+                get_elem?-eq-get_or (raw ++ packed ns xs) 0))) in
+        grind (first, later))
+
+stacked-fields : {extra : List ℕ} → WritesFields (Stacked extra)
+stacked-fields st mem mem' pointer size align bytes ns ws good positive stored fits encoded =
+    stacked-write st mem mem' pointer size bytes (scatter ns ws pointer.address st.memory) good
+      positive (unaligned pointer.address align _ stored)
+      λ inside.
+        let r = scattered ns ws pointer.address st (omega (fits, inside)) good.3 in
+        (r.0, r.1, λ i no. r.2 i (grind (fits, no)),
           λ i v p yes is.
-            let d = digit-at size b (i - a) (grind yes) in
-            grind (at inside i, yes, is, d.1, d.2)) in
-    (write.0, len, write.1)
+            let shift : pointer.address + (i - pointer.address) ≡ i = grind yes in
+            rw shift at (r.3 (i - pointer.address) v (encoded _ v p (grind yes) is)))
 
 pub stacked-ops : {extra : List ℕ} → StackOps (Stacked extra)
 stacked-ops = (stacked-release, stacked-fill,
@@ -681,7 +697,7 @@ stacked-ops = (stacked-release, stacked-fill,
         λ bytes mid wrote.
           let into = stored-into mem mid pointer 1 bytes omega wrote in
           grind (into.4, (good.4 into.0 into.1 into.2 into.3).0.1)),
-    stacked-copy, stacked-read, stacked-digits)
+    stacked-copy, stacked-read, stacked-fields)
 
 pub data Allocation (cursor size current : ℕ) : Option ℕ → ℕ → ℕ → Type 0 where
   rejected : (Request cursor size → ⊥) → Allocation cursor size current none cursor 0
@@ -1043,14 +1059,16 @@ mod _ (initial : Store) (p n q m : ℕ) where
           cursor-write mem mem' to size bytes stored ∙ good.5,
           subst (λ len. Capacity len good.0) (grind (lengths, r.0, r.1)) good.6)),
       λ st mem pointer size bytes b good. stacked-read st mem pointer size bytes b good.3,
-      λ st mem mem' pointer size b good positive stored.
-        let r = stacked-digits st mem mem' pointer size b good.3 positive stored in
-        let bytes = digits b no_provenance in
+      λ st mem mem' pointer size align bytes ns ws good positive stored fits encoded.
+        let r =
+          stacked-fields st mem mem' pointer size align bytes ns ws good.3 positive stored fits
+            encoded in
         let put : store_bytes mem pointer size 1 bytes ≡ done mem' =
-          unaligned pointer.address size _ stored in
-        (r.0, r.1, (good.0, good.1, good.2, r.2, write-pin mem mem' pointer size bytes good.4 put,
+          unaligned pointer.address align _ stored in
+        (r.0, (good.0, good.1, good.2, r.1, write-pin mem mem' pointer size bytes good.4 put,
           cursor-write mem mem' pointer size bytes put ∙ good.5,
-          subst (λ len. Capacity len good.0) (grind (lengths, r.0, r.1)) good.6)))
+          subst (λ len. Capacity len good.0)
+            (sym (scattered ns ws pointer.address st (omega (fits, r.0)) good.3.3).0) good.6)))
 
   pub choose-map :
       (st : Store) (mem : Memory) (size : ℕ) (choice : Option ℕ) (good : Buffered st mem)

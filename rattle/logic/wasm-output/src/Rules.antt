@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 use Prim.Native.Nat
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Bulk use Transfer, bulk_transfer, loading as copying, storing as writing
 from RattleDenotation.Context use
     Action, Context, as_bits, as_bool, as_pointer, as_usize, concrete, gives, has_type, have_types,
@@ -19,7 +19,8 @@ from RattleDenotation.Operations use Call, Op, call, on_memory
 from RattleDenotation.Program use Program, enter as enter-callee
 from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌
 from RattleLanguage.Bytes use Bytes, digits, read_digits
-from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout use layout_of
+from RattleLanguage.Layout.Scalars use Layout, int_layout
 from RattleLanguage.MemoryOp use
     allocate_stack, free_stack, load as read-bytes, map_pages, store as write-bytes
 from RattleLanguage.Operators use binary_mode, binary_value, cast_value
@@ -53,7 +54,7 @@ from RattleWasm.Machine use
 from RattleWasm.Module use Module
 from RattleWasm.Numeric use
     add32, eq32, eqz32, eqz64, extend-u, ge32, gtu32, lt32, ne64, or32, shr64, sub32, wrap
-from RattleWasm.Typing use Context as Typed, Expression, MemArg, end, memory-exponent
+from RattleWasm.Typing use Context as Typed, Expression, MemArg, end, is-memory, memory-exponent
 from RattleWasmOutput.Operators use
     Aimed, BytePlace, Checked, Conversion, Direct, Fields, Initialised, Resolves, Storage, Width,
     Zeroes, applies, array-write, checked-plain, checked-sound, claiming, converted, decode8,
@@ -66,7 +67,8 @@ from RattleWasmOutput.Runs use
     bind-pure-ends, bound, call-ends, fault-ends, free-ends, load-ends, map-ends, pure-ends,
     reserved-for, step-ends, store-ends
 from RattleWasmOutput.Words use
-    enough, flat, flat-at, flat-cons, one-word, struct-words, together, word, word-words, words
+    enough, flat, flat-at, flat-cons, one-word, quiet-words, struct-words, together, word,
+    word-words, words
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
 from native.List use drop, get_elem?, length, length-append, length-set, set, take
@@ -319,6 +321,42 @@ pub data GuardedCopy (lay : List ℕ) (count size : ℕ) : Body → List ℕ →
       → slot lay target < count
       → GuardedCopy lay count size (bulk target copy_bytes [ to, from, copy size ] ⨾ skip) code rest
 
+abbrev pub packed : List ℕ → List ℕ → List ℕ
+packed (n ∷ ns) (w ∷ ws) = bytes-of n w ++ packed ns ws
+packed _ _ = []
+
+abbrev pub scatter : List ℕ → List ℕ → ℕ → List ℕ → List ℕ
+scatter (n ∷ ns) (w ∷ ws) a mem =
+    scatter ns ws (a + n) ((take a mem ++ bytes-of n w) ++ drop (a + n) mem)
+scatter _ _ _ mem = mem
+
+abbrev pub Encoded : List ℕ → List ℕ → ℕ → Bytes → Type 0
+Encoded ns ws size bytes =
+    (i v : ℕ) (p : Provenance) → i < size → bytes i ≡ held v p → get_elem? (packed ns ws) i ≡ some v
+
+abbrev pub RecordLayout : Ty → List ℕ → Context → Type 0
+RecordLayout ty ns ctx =
+    (own : Concrete) × (layout : Layout) × (concrete ctx ty ≡ some own)
+    × (layout_of ctx.declarations own ≡ some layout)
+    × (0 < layout.size)
+    × (total ns ≤ layout.size)
+    × ((v : Value) (ws : List ℕ) (bytes : Bytes)
+        → words v ≡ some ws
+        → length ws ≡ length ns
+        → layout.encode 0 v ≡ some bytes
+        → Encoded ns ws layout.size bytes)
+
+pub data FieldStores (dest : ℕ) : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0 where
+  fields-done : {s a : ℕ} {rest : List ℕ} → FieldStores dest s a [] rest rest
+  field-store : {s a op : ℕ} {ns base src arg tail rest : List ℕ}
+      → Unsigned 5 base dest (32 ∷ src)
+      → Unsigned 5 src s (op ∷ arg)
+      → is-memory op ≡ true
+      → 53 < op
+      → MemArg (memory-exponent op) arg a tail
+      → FieldStores dest (suc s) (a + 2 ^ memory-exponent op) ns tail rest
+      → FieldStores dest s a (2 ^ memory-exponent op ∷ ns) (32 ∷ base) rest
+
 -- The code of a body, and what follows it. `count` is the number of Wasm locals.
 pub data Emitting (arity : ℕ) (linked : Sites) (reads writes stacks : Type 0) (lay : List ℕ)
     (count : ℕ) : ℕ → List Bool → Body → List ℕ → List ℕ → Type 0 where
@@ -439,6 +477,19 @@ pub data Emitting (arity : ℕ) (linked : Sites) (reads writes stacks : Type 0) 
       → Emitting arity linked reads writes stacks lay count debt scopes more after rest
       → Emitting arity linked reads writes stacks lay count debt scopes
           (stow (deref dest ty) source ⨾ more)
+          code rest
+  puts-record :
+      {debt dest source : ℕ} {scopes : List Bool} {ty : Ty} {more : Body}
+      {ns code tail rest : List ℕ}
+      → stacks
+      → RecordLayout ty ns linked.1.1
+      → span lay dest ≡ 1
+      → span lay source ≡ length ns
+      → 0 < length ns
+      → FieldStores (slot lay dest) (slot lay source) 0 ns code tail
+      → Emitting arity linked reads writes stacks lay count debt scopes more tail rest
+      → Emitting arity linked reads writes stacks lay count debt scopes
+          (stow (deref (copy dest) ty) (copy source) ⨾ more)
           code rest
   framed :
       {debt : ℕ} {c : Typed} {ls' : _} {target : Local} {body more : Body} {ty : Ty}
@@ -1500,21 +1551,30 @@ ReadsDigits Good =
       × (little (take size (drop pointer.address st.memory)) ≡ b)
       × (b < 256 ^ size)
 
-abbrev pub WritesDigits : (Store → Memory → Type 0) → Type 0
-WritesDigits Good =
-    (st : Store) (mem mem' : Memory) (pointer : Pointer) (size b : ℕ)
+abbrev pub WritesFields : (Store → Memory → Type 0) → Type 0
+WritesFields Good =
+    (st : Store) (mem mem' : Memory) (pointer : Pointer) (size align : ℕ) (bytes : Bytes)
+    (ns ws : List ℕ)
     → Good st mem
     → 0 < size
-    → store_bytes mem pointer size size (digits b no_provenance) ≡ got-memory mem'
+    → store_bytes mem pointer size align bytes ≡ got-memory mem'
+    → total ns ≤ size
+    → Encoded ns ws size bytes
     → (pointer.address + size ≤ length st.memory)
-      × (length (bytes-of size b) ≡ size)
-      × Good
-          (record st {
-            memory =
-                (take pointer.address st.memory ++ bytes-of size b)
-                ++ drop (pointer.address + size) st.memory;
-          })
-          mem'
+      × Good (record st { memory = scatter ns ws pointer.address st.memory }) mem'
+
+pub digit-length : (size b : ℕ) → length (bytes-of size b) ≡ size
+digit-length zero b = refl
+digit-length (suc n) b = ap suc (digit-length n (b / 256))
+
+pub digit-at : (size b i : ℕ)
+    → i < size
+    → (v : ℕ) × (get_elem? (bytes-of size b) i ≡ some v)
+      × (digits b no_provenance i ≡ held v no_provenance)
+      × (v < 256)
+digit-at zero b i lt = absurd omega
+digit-at (suc n) b zero lt = (b % 256, refl, refl, omega)
+digit-at (suc n) b (suc i) lt = digit-at n (b / 256) i omega
 
 abbrev pub StackOps : (Store → Memory → Type 0) → Type 0
 StackOps Good =
@@ -1530,7 +1590,7 @@ StackOps Good =
               → pointer.address < 2 ^ 32))
     × Copies Good
     × ReadsDigits Good
-    × WritesDigits Good
+    × WritesFields Good
 
 abbrev pub CallSite :
     Context → (Callee → ℕ → List ℕ → ℕ → Type 0) → FunctionRef → ℕ → List ℕ → ℕ → Type 0
@@ -3200,6 +3260,110 @@ mod _ (program : Program) (platform : Platform) (context : Context) (aimed : Aim
       go none e y f ran = absurd (bind-fault-ends Rest refl ran)
       go (some _) e y f ran = absurd (bind-fault-ends Rest refl ran)
 
+  stores-case :
+      {debt : ℕ} {scopes : List Bool} {labels : List Label} {ty : Ty} {dest source : Operand}
+      {more : Body} {code tail rest ls : List ℕ} (flow : Flow) (size align : ℕ)
+      (encode : Value → Option Bytes)
+      → Next debt scopes labels more tail rest flow
+      → (j : ℕ) (st : Store) (mem mem' : Memory) (locals : Locals) → j ≤ limit
+      → length ls ≡ count
+      → Agree lay locals ls
+      → ((v : Value) → read context locals source ≡ some v → RattleLanguage.Value.has_nan v ≡ false)
+      → (store_action context locals (deref dest ty) source 0
+          ≡ bind (bind (read context locals dest) as_pointer) λ p.
+            bind
+              (bind (read context locals source) encode)
+              λ bytes. performs (on_memory (write-bytes p size align bytes)) λ _. some unit)
+      → ((p : Pointer) (v : Value) (bytes : Bytes) (mid : Memory)
+          → bind (read context locals dest) as_pointer ≡ some p
+          → read context locals source ≡ some v
+          → encode v ≡ some bytes
+          → store_bytes mem p size align bytes ≡ got-memory mid
+          → (lin : List ℕ) × Reaches m
+              (At st code ls labels)
+              (At (record st { memory = lin }) tail ls labels)
+            × Good (record st { memory = lin }) mid)
+      → Ends program platform j mem
+          (run_body context types (stow (deref dest ty) source ⨾ more) locals)
+          mem' flow
+      → Outcome debt (stack-pointer st) mem' (At st code ls labels) scopes labels rest flow
+  stores-case {debt = debt} {scopes = scopes} {labels = labels} {ty = ty} {dest = dest}
+        {source = source} {more = more} {code = code} {tail = tail} {rest = rest} {ls = ls} flow
+        size align encode onward-to j st mem mem' locals under fits agree silent same emit ends =
+      go (bind (read context locals dest) as_pointer) (read context locals source) refl refl
+    where
+      Rest : Flow → Tree (Op ⊕ Call) Flow
+      Rest = and_then (run_body context types more)
+
+      Done : Value → Tree (Op ⊕ Call) Flow
+      Done _ = pure (normally locals)
+
+      quiet-source : (y : Option Value) → read context locals source ≡ y → choose_nans y ≡ pure 0
+      quiet-source none f = refl
+      quiet-source (some v) f = simp (silent v f)
+
+      action : Option Pointer → Option Bytes → Option Action
+      action a b =
+          bind a λ p.
+            bind b λ bytes. performs (on_memory (write-bytes p size align bytes)) λ _. some unit
+
+      whole : (a : Option Pointer) (b : Option Bytes)
+          → bind (read context locals dest) as_pointer ≡ a
+          → bind (read context locals source) encode ≡ b
+          → Ends program platform j mem ((run_action (action a b) >>= Done) >>= Rest) mem' flow
+      whole a b at enc =
+          let store = store_action context locals (deref dest ty) source in
+          let step : run_statement context types (stow (deref dest ty) source) locals
+              ≡ (run_action (action a b) >>= Done) =
+            ap (λ t. t >>= λ n. run_action (store n) >>= Done)
+              (quiet-source (read context locals source) refl)
+            ∙ pure-bind 0 (λ n. run_action (store n) >>= Done)
+            ∙ ap (λ t. run_action t >>= Done)
+                (same
+                  ∙ ap (λ x. action x (bind (read context locals source) encode)) at
+                  ∙ ap (action a) enc) in
+          along (ap (λ t. t >>= Rest) step) ends
+
+      stored : (p : Pointer) (v : Value) (b : Option Bytes)
+          → bind (read context locals dest) as_pointer ≡ some p
+          → read context locals source ≡ some v
+          → encode v ≡ b
+          → Outcome debt (stack-pointer st) mem' (At st code ls labels) scopes labels rest flow
+      stored p v none at f enc = absurd (
+          bind-fault-ends Rest (fault-bind Done)
+            (whole (some p) none at (ap (λ x. bind x encode) f ∙ enc)))
+      stored p v (some bytes) at f enc =
+          let ran = whole (some p) (some bytes) at (ap (λ x. bind x encode) f ∙ enc) in
+          let request = inl (on_memory (write-bytes p size align bytes)) in
+          let moved =
+            along
+              (ap (λ t. (t >>= Done) >>= Rest) (sym (trigger-bind request λ _. pure unit))
+                ∙ ap (λ t. t >>= Rest) (bind_assoc (trigger request) (λ _. pure unit) Done)
+                ∙ bind_assoc (trigger request) (λ a. pure unit >>= Done) Rest
+                ∙ trigger-bind request λ a. (pure unit >>= Done) >>= Rest)
+              ran in
+          let parts = store-ends p size align bytes (λ a. (pure unit >>= Done) >>= Rest) moved in
+          let onward : Ends program platform parts.1 parts.0 (run_body context types more locals)
+              mem' flow =
+            along (ap (λ t. t >>= Rest) (pure-bind unit Done) ∙ pure-bind (normally locals) Rest)
+              parts.4 in
+          let result = emit p v bytes parts.0 at f enc parts.3 in
+          after result.1 flow (
+            onward-to parts.1 (record st { memory = result.0 }) _ _ locals ls
+              (omega (under, parts.2)) fits agree result.2 onward)
+
+      go : (a : Option Pointer) (v : Option Value)
+          → bind (read context locals dest) as_pointer ≡ a
+          → read context locals source ≡ v
+          → Outcome debt (stack-pointer st) mem' (At st code ls labels) scopes labels rest flow
+      go none v at f = absurd (
+          bind-fault-ends Rest (fault-bind Done)
+            (whole none (bind (read context locals source) encode) at refl))
+      go (some p) none at f = absurd (
+          bind-fault-ends Rest (fault-bind Done)
+            (whole (some p) none at (ap (λ x. bind x encode) f)))
+      go (some p) (some v) at f = stored p v (encode v) at f refl
+
   wide-store-case :
       {debt : ℕ} {scopes : List Bool} {labels : List Label} {ty : Ty} {kind : IntTy} {e get set : ℕ}
       {dest source : Operand} {more : Body} {code mid ab tail rest : List ℕ} (flow : Flow)
@@ -3214,76 +3378,16 @@ mod _ (program : Program) (platform : Platform) (context : Context) (aimed : Aim
         {set = op} {dest = dest} {source = source} {more = more} {code = code} {ab = ab}
         {tail = tail} {rest = rest} flow may width push-pointer push-source offset onward-to j st
         mem mem' locals ls under fits agree good ends =
-      go (bind (read context locals dest) as_pointer) (read context locals source) refl refl
-    where
-      size : ℕ
-      size = 2 ^ e
-
-      Rest : Flow → Tree (Op ⊕ Call) Flow
-      Rest = and_then (run_body context types more)
-
-      Done : Value → Tree (Op ⊕ Call) Flow
-      Done _ = pure (normally locals)
-
-      quiet-source : (y : Option Value) → read context locals source ≡ y → choose_nans y ≡ pure 0
-      quiet-source none f = refl
-      quiet-source (some v) f =
+      let size = 2 ^ e in
+      stores-case {ty = ty} {dest = dest} {source = source} flow size size
+        ((int_layout wasm_js kind).encode 0) onward-to j st mem mem' locals under fits agree
+        (λ v f.
           let step =
             pushed context aimed {m = m} {stack = []} {labels = labels} {cs = cs} {st = st}
               {r = arity} locals v agree push-source f in
-          simp (quiet v step.0 step.1)
-
-      action : Option Pointer → Option Bytes → Option Action
-      action a b =
-          bind a
-            λ p. bind b λ bytes. performs (on_memory (write-bytes p size size bytes)) λ _. some unit
-
-      whole : (a : Option Pointer) (b : Option Bytes)
-          → bind (read context locals dest) as_pointer ≡ a
-          → bind (read context locals source) ((int_layout wasm_js kind).encode 0) ≡ b
-          → Ends program platform j mem ((run_action (action a b) >>= Done) >>= Rest) mem' flow
-      whole a b at enc =
-          let store = store_action context locals (deref dest ty) source in
-          let step : run_statement context types (stow (deref dest ty) source) locals
-              ≡ (run_action (action a b) >>= Done) =
-            ap (λ t. t >>= λ n. run_action (store n) >>= Done)
-              (quiet-source (read context locals source) refl)
-            ∙ pure-bind 0 (λ n. run_action (store n) >>= Done)
-            ∙ ap (λ t. run_action t >>= Done)
-                (wide-storing width context aimed locals dest source
-                  ∙ ap
-                      (λ x.
-                        action x
-                          (bind (read context locals source) ((int_layout wasm_js kind).encode 0)))
-                      at
-                  ∙ ap (action a) enc) in
-          along (ap (λ t. t >>= Rest) step) ends
-
-      stored : (p : Pointer) (v : Value) (b : Option Bytes)
-          → bind (read context locals dest) as_pointer ≡ some p
-          → read context locals source ≡ some v
-          → (int_layout wasm_js kind).encode 0 v ≡ b
-          → Outcome debt (stack-pointer st) mem' (At st code ls labels) scopes labels rest flow
-      stored p v none at f enc = absurd (
-          bind-fault-ends Rest (fault-bind Done) (
-            whole (some p) none at (ap (λ x. bind x ((int_layout wasm_js kind).encode 0)) f ∙ enc)))
-      stored p v (some bytes) at f enc =
-          let ran =
-            whole (some p) (some bytes) at
-              (ap (λ x. bind x ((int_layout wasm_js kind).encode 0)) f ∙ enc) in
-          let request = inl (on_memory (write-bytes p size size bytes)) in
-          let moved =
-            along
-              (ap (λ t. (t >>= Done) >>= Rest) (sym (trigger-bind request λ _. pure unit))
-                ∙ ap (λ t. t >>= Rest) (bind_assoc (trigger request) (λ _. pure unit) Done)
-                ∙ bind_assoc (trigger request) (λ a. pure unit >>= Done) Rest
-                ∙ trigger-bind request λ a. (pure unit >>= Done) >>= Rest)
-              ran in
-          let parts = store-ends p size size bytes (λ a. (pure unit >>= Done) >>= Rest) moved in
-          let onward : Ends program platform parts.1 parts.0 (run_body context types more locals)
-              mem' flow =
-            along (ap (λ t. t >>= Rest) (pure-bind unit Done) ∙ pure-bind (normally locals) Rest)
-              parts.4 in
+          quiet v step.0 step.1)
+        (wide-storing width context aimed locals dest source)
+        (λ p v bytes mid at f enc did.
           let first =
             pushed context aimed {st = st} {r = arity} locals (ptr p) agree push-pointer
               (grind at) in
@@ -3291,9 +3395,13 @@ mod _ (program : Program) (platform : Platform) (context : Context) (aimed : Aim
             pushed context aimed {stack = [ first.0 ]} {st = st} {r = arity} locals v agree
               push-source f in
           let ops = opcodes width in
-          let safe = (operations may).5 st mem parts.0 p size second.0 good ops.7 (
-            subst (λ x. store_bytes mem p size size x ≡ got-memory parts.0)
-              (wide-encode width v second.0 bytes second.1 enc) parts.3) in
+          let safe =
+            (operations may).5 st mem mid p size size bytes [ size ] [ second.0 ] good ops.7 did
+              omega
+              λ i b pr lt is.
+                let at = digit-at size second.0 i lt in
+                grind (at.1, at.2, wide-encode width v second.0 bytes second.1 enc, is,
+                  native.List.elements, digit-length size second.0) in
           let same : first.0 + 0 ≡ p.address = grind first.1 in
           let written : Store = record st {
             memory =
@@ -3303,23 +3411,80 @@ mod _ (program : Program) (platform : Platform) (context : Context) (aimed : Aim
           let landed : Step m (active (frame arity (op ∷ ab) [ second.0, first.0 ] ls labels) cs st)
               (At written tail ls labels) =
             store-step {offset = 0} ops.4 ops.5 (rw ops.6 offset)
-              (rw (ops.6, same, safe.1) safe.0, rw (ops.6, same, safe.1) refl) in
-          after (then first.2 (then second.2 (then landed here))) flow (
-            onward-to parts.1 written _ _ locals ls (omega (under, parts.2)) fits agree safe.2
-              onward)
+              (rw (ops.6, same, digit-length size second.0) safe.0,
+                rw (ops.6, same, digit-length size second.0) refl) in
+          (written.memory, then first.2 (then second.2 (then landed here)), safe.1))
+        ends
 
-      go : (a : Option Pointer) (v : Option Value)
-          → bind (read context locals dest) as_pointer ≡ a
-          → read context locals source ≡ v
-          → Outcome debt (stack-pointer st) mem' (At st code ls labels) scopes labels rest flow
-      go none v at f = absurd (
-          bind-fault-ends Rest (fault-bind Done) (
-            whole none (bind (read context locals source) ((int_layout wasm_js kind).encode 0)) at
-              refl))
-      go (some p) none at f = absurd (
-          bind-fault-ends Rest (fault-bind Done)
-            (whole (some p) none at (ap (λ x. bind x ((int_layout wasm_js kind).encode 0)) f)))
-      go (some p) (some v) at f = stored p v ((int_layout wasm_js kind).encode 0 v) at f refl
+  field-steps :
+      {dest s a base : ℕ} {labels : List Label} {ns code tail ls : List ℕ} (st : Store)
+      (ws : List ℕ)
+      → FieldStores dest s a ns code tail
+      → get_elem? ls dest ≡ some base
+      → length ws ≡ length ns
+      → ((k : ℕ) → k < length ws → get_elem? ls (s + k) ≡ get_elem? ws k)
+      → base + a + total ns ≤ length st.memory
+      → Reaches m
+          (At st code ls labels)
+          (At (record st { memory = scatter ns ws (base + a) st.memory }) tail ls labels)
+  field-steps st [] fields-done has-base size at fits = here
+  field-steps st (x ∷ xs) fields-done has-base size at fits = absurd omega
+  field-steps st [] (field-store _ _ _ _ _ _) has-base size at fits = absurd omega
+  field-steps {s = s} {a = a} {base = base} {labels = labels} {ls = ls} st (x ∷ xs)
+        (field-store {op = op} {arg = ab} {tail = tail} dest src valid bound-op arg more) has-base
+        size at fits =
+      let n = 2 ^ memory-exponent op in
+      let len = digit-length n x in
+      let same : s + 0 ≡ s = omega in
+      let top : get_elem? ls s ≡ some x = subst (λ i. get_elem? ls i ≡ some x) same (at 0 omega) in
+      let updated : Store = record st {
+        memory = (take (base + a) st.memory ++ bytes-of n x) ++ drop (base + a + n) st.memory;
+      } in
+      let moved : base + (a + n) ≡ base + a + n = omega in
+      let step : Step m (active (frame arity (op ∷ ab) [ x, base ] ls labels) cs st)
+          (At updated tail ls labels) =
+        store-step valid bound-op arg (omega (len, fits), rw len refl) in
+      then (plain (get-local dest has-base)) (
+        then (plain (get-local src top)) (
+          then step (
+            rw moved at (
+              field-steps {s = suc s} {a = a + n} {labels = labels} updated xs more has-base omega
+                (λ k lt.
+                  let shift : s + suc k ≡ suc s + k = omega in
+                  subst (λ i. get_elem? ls i ≡ get_elem? xs k) shift (at (suc k) omega))
+                (omega (fits, native.List.lengths, len))))))
+
+  record-store-case :
+      {debt dest source : ℕ} {scopes : List Bool} {labels : List Label} {ty : Ty} {more : Body}
+      {ns code tail rest : List ℕ} (flow : Flow)
+      → stacks
+      → RecordLayout ty ns context
+      → span lay dest ≡ 1
+      → span lay source ≡ length ns
+      → 0 < length ns
+      → FieldStores (slot lay dest) (slot lay source) 0 ns code tail
+      → Next debt scopes labels more tail rest flow
+      → Next debt scopes labels (stow (deref (copy dest) ty) (copy source) ⨾ more) code rest flow
+  record-store-case {dest = dest} {source = source} {ty = ty} {ns = ns} flow may layout one width
+        positive fields onward-to j st mem mem' locals ls under fits agree good ends =
+      let live : 0 < span lay source = omega (positive, width) in
+      stores-case {ty = ty} {dest = copy dest} {source = copy source} flow layout.1.size
+        layout.1.align (layout.1.encode 0) onward-to j st mem mem' locals under fits agree
+        (λ v f. let held = agree source v f live in quiet-words v held.0 held.1)
+        (rw (layout.2, layout.3) refl)
+        (λ p v bytes mid at f enc did.
+          let base = agree dest (ptr p) (grind at) (omega one) in
+          let fields-at = agree source v f live in
+          let len = fields-at.2 ∙ width in
+          let safe =
+            (operations may).5 st mem mid p _ _ bytes ns fields-at.0 good layout.4 did layout.5
+              (layout.6 v fields-at.0 bytes fields-at.1 len enc) in
+          let ptr : get_elem? ls (slot lay dest) ≡ some p.address =
+            grind (base.3 0 (omega (base.2, one)), base.1) in
+          let same : p.address + 0 ≡ p.address = omega in
+          (_, field-steps st fields-at.0 fields ptr len fields-at.3 (omega (safe.0, layout.5)),
+            rw same safe.1))
+        ends
 
   cond-case :
       {P : Locals → Type 0} {debt : ℕ} {c : Typed} {ls' : _} {scopes : List Bool}
@@ -4058,6 +4223,13 @@ mod _ (program : Program) (platform : Platform) (context : Context) (aimed : Aim
         mem' locals ls under fits agree good ends =
       wide-store-case flow may width push-pointer push-source offset
         (simulates emitted labels level flow) j st mem mem' locals ls under fits agree good ends
+  simulates
+        (puts-record {dest = dest} {source = source} {ty = ty} may layout one width positive fields
+          emitted)
+        labels level flow j st mem mem' locals ls under fits agree good ends =
+      record-store-case {dest = dest} {source = source} {ty = ty} flow may layout one width positive
+        fields (simulates emitted labels level flow) j st mem mem' locals ls under fits agree good
+        ends
   simulates (computes direct push-left push-right index narrow inside emitted) labels level flow j
         st mem mem' locals ls under fits agree good ends =
       binary-case flow direct push-left push-right index narrow inside (λ _ _ _ _ _ _ _. tt)

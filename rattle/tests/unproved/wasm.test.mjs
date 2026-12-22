@@ -450,6 +450,7 @@ function buildWithMemory(cwd, source, names, dependencies = {}, check = []) {
             [decode, decoder, decoderArgs, "&stream[2..trailer]", "&stream[1..trailer]"],
             [decode, decoder, decoderArgs, "pos: 0,", "pos: 1,"],
             [decode, decoder, decoderArgs, "failed: false,", "failed: true,"],
+            [decode, decoder, decoderArgs, "Window { out, end: 0 }", "Window { out, end: 1 }"],
             [core, changedCore, coreArgs, "        self.len\n", "        0\n"],
             [core, changedCore, coreArgs, "if len != 0 {", "if len == 0 {"],
             [core, changedCore, coreArgs, "let start = if len == 0", "let start = if len == 1"],

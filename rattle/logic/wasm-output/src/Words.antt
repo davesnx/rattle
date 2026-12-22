@@ -6,7 +6,7 @@ from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Syntax use i32, u16, u32, u64, u8
 from RattleLanguage.Value use
-    Value, Values, aggregate, from_values, int, next_value, no_values, ptr, unit
+    Value, Values, aggregate, from_values, has_nan, have_nan, int, next_value, no_values, ptr, unit
 from native.Bool use ltb
 from native.List use get_elem?, length, length-append
 from std.Bool use false, true
@@ -102,6 +102,16 @@ uncons first rest ws e = go (words first) refl (flat rest) refl
     go none p b q = absurd (cc (rw p at e))
     go (some ns) p none q = absurd (cc (rw (p, q) at e))
     go (some ns) p (some ms) q = (ns, ms, p, q, cc (rw (p, q) at e), positive first ns p)
+
+mutual
+  pub quiet-words : (v : Value) (ws : List ℕ) → words v ≡ some ws → has_nan v ≡ false
+  quiet-words (aggregate ty k fields) ws is = quiet-fields fields ws (grind is)
+  quiet-words _ ws is = grind
+
+  quiet-fields : (fields : Values) (ws : List ℕ) → flat fields ≡ some ws → have_nan fields ≡ false
+  quiet-fields no_values ws is = refl
+  quiet-fields (next_value v vs) ws is =
+      let p = uncons v vs ws is in rw (quiet-words v p.0 p.2, quiet-fields vs p.1 p.3) refl
 
 pub enough : (fields : Values) (ws : List ℕ)
     → flat fields ≡ some ws

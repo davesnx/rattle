@@ -31,11 +31,12 @@ from RattleWasm.Module use Module as Model
 from RattleWasm.Typing use i32, i64
 from RattleWasmOutput.CompressBound use Refines
 from RattleWasmOutput.Decompress use
-    body as decoding, emits, header, header-code, payload, payload-code, prefix, read-header,
-    sliced, slots, Subrange, suffix, validate-header, validated-header, validation-code, variables
+    Subrange, body as decoding, emits, header, header-code, payload, payload-code, prefix,
+    read-header, sliced, slots, suffix, validate-header, validated-header, validation-code,
+    variables
 from RattleWasmOutput.Linking use Row
 from RattleWasmOutput.Operators use Storage
-from RattleWasmOutput.Rules use CallSite, Emitting, Maps, total
+from RattleWasmOutput.Rules use CallSite, Emitting, Maps, RecordLayout, total
 from RattleWasmOutput.Runs use Platform
 from RattleWasmOutput.Sequence use Codec, Idle, Verified, decode, encode, encode-level
 from RattleWasmOutput.Wrapper use
@@ -342,6 +343,8 @@ pub decoder-row :
         → context_of program.declarations (function_of ports.7.0.source.now) [] ≡ some ctx
         → Storage (generic 3) 16 4 ctx
           × Storage (generic 4) 12 4 ctx
+          × RecordLayout (generic 3) [ 4, 4, 4, 1 ] ctx
+          × RecordLayout (generic 4) [ 4, 4, 4 ] ctx
           × Emitting 1
               (CallSite ctx (Linked ids.table.now), (Maps m platform Good, ctx))
               (Unit {0})
@@ -384,8 +387,10 @@ decoder-row m ids program platform Good ports found inner =
           (represented slice, rw check.18 λ _. refl, (slice, check.17, refl, sym check.19,
             sym check.20)) in
         rw check.8 (
-          emits {locals = variables} tt resume.0 resume.1 check.9 call
-            (read-header tt (validated-header (sliced check.9 check.16 call range resume.2)))))
+          emits {locals = variables} tt resume.0 resume.1 check.9 call (
+            read-header tt (
+              validated-header
+                (sliced check.9 check.16 call range tt resume.2 resume.3 resume.4)))))
 
 abbrev pub source : Buffers → Codec → ℕ
 source ids decode = ids.decoder

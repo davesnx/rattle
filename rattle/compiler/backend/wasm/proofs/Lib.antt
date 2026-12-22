@@ -67,7 +67,7 @@ pub decoder_code-returns {𝓁} : decoder_code-returns-goal {𝓁}
 decoder_code-returns known =
     let rest = known.in_ok-head.field-0.1.now in
     let i = known.in_ok-checked_sub.field-0 in
-    (grind_qf, grind_qf, grind_qf (take-append-drop 504 known.args.code.now), (take i rest,
+    (grind_qf, grind_qf, grind_qf (take-append-drop 585 known.args.code.now), (take i rest,
       grind_qf (take-append-drop i rest)))
 
 pub decoder-returns-2 {𝓁} : decoder-returns-2-goal {𝓁}
