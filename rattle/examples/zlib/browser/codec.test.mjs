@@ -207,6 +207,15 @@ test("stored, fixed and dynamic zlib blocks fit exactly after a short-buffer err
     }
 });
 
+test("nine-bit fixed literals cross byte boundaries and recover after truncation", () => {
+    const input = Uint8Array.from({ length: 8 }, (_, i) => 144 + i);
+    const stream = deflateSync(input, { strategy: constants.Z_FIXED });
+    assert.equal((stream[2] >> 1) & 3, 1);
+    const truncated = Buffer.concat([stream.subarray(0, -6), stream.subarray(-4)]);
+    assert.throws(() => zip.decompress(truncated, input.length), /Invalid zlib stream/);
+    assert.deepEqual(zip.decompress(stream, input.length), input);
+});
+
 test("a fixed block after a dynamic block uses the fixed tables again", () => {
     const input = Buffer.concat([repeated, repeated, repeated]);
     const frame = deflateSync(input);
