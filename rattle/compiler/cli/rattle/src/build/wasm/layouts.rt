@@ -23,6 +23,9 @@ fn layout(name: &str) -> Term {
 fn argument(value: Argument) -> Term {
     match value {
         Argument::Type(ty) => cite("RattleLanguage", "Types", "scalar").apply(quote_ty(ty)),
+        Argument::Named(id) => cite("RattleLanguage", "Types", "instance_of")
+            .apply(quote_id(id))
+            .apply(cite("RattleLanguage", "Types", "no_args")),
         Argument::Const(n) => cite("RattleLanguage", "Types", "a_const").apply(Term::Number(n)),
         Argument::Impl(id) => cite("RattleLanguage", "Types", "witness_of")
             .apply(quote_id(id))

@@ -1,0 +1,37 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Clone, Copy)]
+struct Leaf {
+    value: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Tree {
+    left: Leaf,
+    right: Leaf,
+}
+
+fn set(value: &mut u32, n: u32) {
+    *value = n;
+}
+
+fn edit(child: &mut Leaf, n: u32) {
+    set(&mut child.value, n);
+}
+
+pub fn tree(n: u32) -> u32 {
+    let mut root = Tree {
+        left: Leaf { value: 1 },
+        right: Leaf { value: 2 },
+    };
+    let saved = root;
+    edit(&mut root.right, n);
+    root.right.value + root.left.value + saved.right.value
+}
+
+pub fn single(n: u32) -> u32 {
+    let mut leaf = Leaf { value: 1 };
+    edit(&mut leaf, n);
+    leaf.value
+}

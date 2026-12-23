@@ -1,0 +1,313 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{ItemId, Source, exported};
+use mir::{
+    BinaryOp, Body, Declaration, Entry, Function, FunctionRef, IntTy, List, Mode, Operand, Place,
+    Projection, Rvalue, Statement, Term, Ty,
+};
+
+const WORD: Ty = Ty::Int(IntTy::U32);
+
+#[never_panics]
+fn types(mut actual: List<'_, Ty>, expected: &[Ty]) -> bool {
+    for &ty in expected {
+        if actual.next() != Some(ty) {
+            return false;
+        }
+    }
+    actual.len() == 0
+}
+
+#[never_panics]
+fn named<'a>(mut terms: List<'a, Term<'a>>, ids: &[ItemId]) -> bool {
+    for &id in ids {
+        if !matches!(terms.next(), Some(Term::Named(found, args)) if found == id && args.len() == 0)
+        {
+            return false;
+        }
+    }
+    terms.len() == 0
+}
+
+#[never_panics]
+fn place(mut p: Place<'_>, pointer: u32, ty: Ty, path: &[u32]) -> bool {
+    for &field in path {
+        if p.projections.next() != Some(Projection::Field(0, field)) {
+            return false;
+        }
+    }
+    p.pointer == Operand::Copy(pointer) && p.ty == ty && p.projections.len() == 0
+}
+
+#[never_panics]
+fn call(body: &mut Body<'_>, dst: u32, a: u32, b: u32) -> Option<ItemId> {
+    let Statement::Call(local, FunctionRef::Function(id, args), mut operands) = body.next()? else {
+        return None;
+    };
+    if dst == local
+        && args.len() == 0
+        && operands.len() == 2
+        && operands.next() == Some(Operand::Copy(a))
+        && operands.next() == Some(Operand::Copy(b))
+    {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+#[never_panics]
+fn load(body: &mut Body<'_>, dst: u32, pointer: u32, path: &[u32]) -> bool {
+    let Some(Statement::Assign(local, Rvalue::Load(p))) = body.next() else {
+        return false;
+    };
+    local == dst && place(p, pointer, Ty::Term(0), path)
+}
+
+#[never_panics]
+fn store(body: &mut Body<'_>, pointer: u32, ty: Ty, src: u32) -> bool {
+    let Some(Statement::Store(p, Operand::Copy(local))) = body.next() else {
+        return false;
+    };
+    local == src && place(p, pointer, ty, &[])
+}
+
+#[never_panics]
+fn add(body: &mut Body<'_>, dst: u32, a: u32, b: u32) -> bool {
+    matches!(body.next(), Some(Statement::Assign(local, Rvalue::Binary(BinaryOp::Add(Mode::Strict),
+        Ty::Int(IntTy::U32), Operand::Copy(x), Operand::Copy(y)))) if (local, x, y) == (dst, a, b))
+}
+
+#[never_panics]
+fn leaf(body: &mut Body<'_>, dst: u32) -> Option<u64> {
+    let Statement::Assign(local, Rvalue::Construct(Ty::Term(1), 0, mut fields)) = body.next()?
+    else {
+        return None;
+    };
+    match fields.next()? {
+        Operand::Constant(Ty::Int(IntTy::U32), n) if local == dst && fields.len() == 0 && n < 64 =>
+            Some(n),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn lookup<'a>(sources: &'a [&Source], id: ItemId) -> Option<Function<'a>> {
+    let mut result = None;
+    for source in sources {
+        if source.forbidden.contains(&id) {
+            return None;
+        }
+        for unit in &source.units {
+            for f in unit.functions() {
+                if f.id() == id {
+                    let function = f.item().get();
+                    if result.is_some()
+                        || function.generics.parameter_count != 0
+                        || !matches!(function.entry, Entry::Start)
+                    {
+                        return None;
+                    }
+                    result = Some(function);
+                }
+            }
+        }
+    }
+    result
+}
+
+#[never_panics]
+fn layout(sources: &[&Source], id: ItemId, terms: &[ItemId], fields: &[Ty]) -> bool {
+    let mut found = false;
+    for source in sources {
+        for unit in &source.units {
+            for d in unit.declarations() {
+                if d.id() != id {
+                    continue;
+                }
+                let Declaration::Type(mut def) = d.item().get() else {
+                    return false;
+                };
+                if found
+                    || def.generics.parameter_count != 0
+                    || def.repr.tag.is_some()
+                    || !named(def.generics.terms, terms)
+                    || def.variants.len() != 1
+                {
+                    return false;
+                }
+                let Some(list) = def.variants.next() else {
+                    return false;
+                };
+                if !types(list, fields) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+    }
+    found
+}
+
+#[never_panics]
+fn quote(sources: &[&Source], root: ItemId) -> Option<(u64, u64, u32)> {
+    let mut tree = lookup(sources, root)?;
+    let Term::Named(t, ta) = tree.generics.terms.next()? else {
+        return None;
+    };
+    let Term::Named(l, la) = tree.generics.terms.next()? else {
+        return None;
+    };
+    let ptr = Ty::NonNull;
+    let unit = Ty::Unit;
+    let branch = Ty::Term(0);
+    let child = Ty::Term(1);
+    let tail = [ptr, ptr, Ty::Usize, WORD, unit, Ty::RawPointer, ptr, ptr];
+    if ta.len() != 0
+        || la.len() != 0
+        || tree.generics.terms.len() != 0
+        || !layout(sources, t, &[l], &[branch, branch])
+        || !layout(sources, l, &[], &[WORD])
+        || !types(tree.parameters, &[WORD])
+        || tree.result != WORD
+        || !types(
+            tree.variables,
+            &[
+                WORD,
+                ptr,
+                ptr,
+                child,
+                child,
+                branch,
+                branch,
+                ptr,
+                unit,
+                WORD,
+                WORD,
+                WORD,
+                WORD,
+                ptr,
+                ptr,
+                Ty::Usize,
+                WORD,
+                unit,
+                Ty::RawPointer,
+                ptr,
+                ptr,
+            ],
+        )
+    {
+        return None;
+    }
+    let Statement::WithStorage(2, Ty::Term(0), mut outer) = tree.body.next()? else {
+        return None;
+    };
+    let Statement::WithStorage(3, Ty::Term(0), mut body) = outer.next()? else {
+        return None;
+    };
+    let left = leaf(&mut body, 4)?;
+    let right = leaf(&mut body, 5)?;
+    let Statement::Assign(6, Rvalue::Construct(Ty::Term(0), 0, mut fields)) = body.next()? else {
+        return None;
+    };
+    if fields.next()? != Operand::Copy(4)
+        || fields.next()? != Operand::Copy(5)
+        || fields.len() != 0
+        || !store(&mut body, 2, branch, 6)
+        || !load(&mut body, 7, 2, &[])
+        || !store(&mut body, 3, branch, 7)
+    {
+        return None;
+    }
+    let Statement::Assign(8, Rvalue::AddressOf(mut p)) = body.next()? else {
+        return None;
+    };
+    let Projection::Field(0, index) = p.projections.next()? else {
+        return None;
+    };
+    if index > 1 || !place(p, 2, branch, &[]) {
+        return None;
+    }
+    let edit_id = call(&mut body, 9, 8, 0)?;
+    if !load(&mut body, 11, 2, &[1, 0])
+        || !load(&mut body, 12, 2, &[0, 0])
+        || !add(&mut body, 10, 11, 12)
+        || !load(&mut body, 13, 3, &[1, 0])
+        || !add(&mut body, 1, 10, 13)
+        || !body.is_empty()
+        || !outer.is_empty()
+        || !matches!(tree.body.next()?, Statement::Return(Operand::Copy(1)))
+        || !tree.body.is_empty()
+    {
+        return None;
+    }
+    let mut edit = lookup(sources, edit_id)?;
+    if !named(edit.generics.terms, &[l])
+        || !types(edit.parameters, &[ptr, WORD])
+        || edit.result != unit
+        || !types(
+            edit.variables,
+            &[
+                ptr,
+                unit,
+                ptr,
+                ptr,
+                Ty::Usize,
+                WORD,
+                unit,
+                Ty::RawPointer,
+                ptr,
+                ptr,
+            ],
+        )
+    {
+        return None;
+    }
+    let Statement::Assign(2, Rvalue::AddressOf(field)) = edit.body.next()? else {
+        return None;
+    };
+    if !place(field, 0, branch, &[0]) {
+        return None;
+    }
+    let mut set = lookup(sources, call(&mut edit.body, 3, 2, 1)?)?;
+    if !matches!(edit.body.next()?, Statement::Return(Operand::Constant(Ty::Unit, 0)))
+        || !edit.body.is_empty()
+        || set.generics.terms.len() != 0
+        || !types(set.parameters, &[ptr, WORD])
+        || set.result != unit
+        || !types(set.variables, &tail)
+        || !store(&mut set.body, 0, WORD, 1)
+        || !matches!(set.body.next()?, Statement::Return(Operand::Constant(Ty::Unit, 0)))
+        || !set.body.is_empty()
+    {
+        return None;
+    }
+    Some((left, right, index))
+}
+
+#[never_panics]
+pub(super) fn certificate(sources: &[&Source], bytes: &[u8]) -> Result<String, String> {
+    let Some((left, right, field)) = quote(sources, exported(sources, "tree")?) else {
+        return Err(String::from("error: unsupported managed tree MIR"));
+    };
+    if bytes.len() != 494 {
+        return Err(String::from("error: unexpected managed tree module length"));
+    }
+    let side = if field == 0 { "left" } else { "right" };
+    let mut text = format!(
+        "from Prim.Native.Nat use ℕ\nfrom std.List use List, [], ◌∷◌\nfrom std.Path use refl, ◌≡◌\nfrom WasmGC.Tree use emitted\nfrom WasmGC.Execution use Agreement, {side}-agrees\nfrom WasmGC use PreservesBorrow, checked-place\n\nabbrev candidate : List ℕ\ncandidate = [ ",
+    );
+    let mut separator = "";
+    for &byte in bytes {
+        text.push_str(&format!("{separator}{byte}"));
+        separator = ", ";
+    }
+    text.push_str(
+        &format!(" ]\n\nchecked : candidate ≡ emitted {left} {right} {field}\nchecked = refl\n\nborrow : PreservesBorrow candidate {field}\nborrow = checked-place candidate {left} {right} {field} checked\n"),
+    );
+    text.push_str(
+        &format!("\nexecution : Agreement candidate {left} {right} {field}\nexecution = {side}-agrees candidate {left} {right} checked\n"),
+    );
+    Ok(text)
+}

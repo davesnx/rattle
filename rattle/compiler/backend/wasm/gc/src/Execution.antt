@@ -1,0 +1,113 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌/◌
+from std.List use List, get_or
+from std.Path use ap, refl, ◌≡◌
+from WasmGC.Tree use emitted, selector
+
+pub data Outcome : Type 0 where
+  returned : ℕ → Outcome
+  overflow : ℕ → Outcome
+  invalid : Outcome
+
+abbrev Pair : Type 0
+Pair = ℕ × ℕ
+
+abbrev Observation : Type 0
+Observation = Pair × (Pair × Outcome)
+
+abbrev strict : ℕ → ℕ → (ℕ → Outcome) → Outcome
+strict stage sum next = step (sum / 4294967296)
+  where
+    step : ℕ → Outcome
+    step zero = next sum
+    step (suc _) = overflow stage
+
+abbrev mir : ℕ → ℕ → ℕ → ℕ → Observation
+mir l r field n =
+    let root = update field in
+    (root, ((l, r), strict 1 (root.1 + root.0) (λ x. strict 2 (x + r) returned)))
+  where
+    update : ℕ → Pair
+    update zero = (n, r)
+    update (suc _) = (l, n)
+
+abbrev byte : List ℕ → std.Nat.ℕ → ℕ
+byte b i = get_or b i 256
+
+abbrev read : Pair → ℕ → ℕ
+read p zero = p.0
+read p (suc _) = p.1
+
+abbrev write : Pair → ℕ → ℕ → Pair
+write p zero v = (v, p.1)
+write p (suc _) v = (p.0, v)
+
+abbrev Frame : Type 0
+Frame = Pair × ℕ
+
+abbrev call-set : List ℕ → Pair → ℕ → ℕ → ℕ → ℕ → Frame
+call-set b root ref n (suc (suc zero)) zero = (write root ref n, byte b 490)
+call-set b root ref n zero slot = (root, 256)
+call-set b root ref n (suc zero) slot = (root, 256)
+call-set b root ref n (suc (suc (suc _))) slot = (root, 256)
+call-set b root ref n (suc (suc zero)) (suc _) = (root, 256)
+
+abbrev resume-edit : List ℕ → Frame → Frame
+resume-edit b (root, zero) = (root, byte b 430)
+resume-edit b (root, suc _) = (root, 256)
+
+abbrev call-edit : List ℕ → Pair → ℕ → ℕ → ℕ → Frame
+call-edit b root n (suc zero) zero =
+    resume-edit b (call-set b root (selector b) n (byte b 426) (byte b 488))
+call-edit b root n zero slot = (root, 256)
+call-edit b root n (suc (suc _)) slot = (root, 256)
+call-edit b root n (suc zero) (suc _) = (root, 256)
+
+abbrev wide-add : ℕ → ℕ → ℕ → ℕ → (ℕ → Outcome) → Outcome
+wide-add stage trap x y next = branch trap ((x + y) / 4294967296)
+  where
+    branch : ℕ → ℕ → Outcome
+    branch zero zero = next (x + y)
+    branch zero (suc _) = overflow stage
+    branch (suc _) _ = invalid
+
+abbrev return-local : ℕ → ℕ → ℕ → Outcome
+return-local n value zero = returned n
+return-local n value (suc zero) = returned value
+return-local n value (suc (suc _)) = invalid
+
+abbrev resume-tree : List ℕ → ℕ → Pair → Frame → Observation
+resume-tree b n saved (root, zero) =
+    (root, (saved,
+      wide-add 1 (byte b 338) (read root (byte b 292)) (read root (byte b 311))
+        (λ x. wide-add 2 (byte b 380) x (read saved (byte b 353))
+          (λ y. return-local n y (byte b 388)))))
+resume-tree b n saved (root, suc _) = (root, (saved, invalid))
+
+abbrev run : List ℕ → ℕ → Observation
+run b n =
+    let first = write (0, 0) (byte b 159) (byte b 136) in
+    let root = write first (byte b 178) (byte b 140) in
+    let copy = write (0, 0) (byte b 235) (read root (byte b 197)) in
+    let saved = write copy (byte b 254) (read root (byte b 214)) in
+    resume-tree b n saved (call-edit b root n (byte b 281) (byte b 418))
+
+abbrev pub Agreement : List ℕ → ℕ → ℕ → ℕ → Type 0
+Agreement b l r field = (n : ℕ) → run b n ≡ mir l r field n
+
+pub left-agrees : (b : List ℕ) (l r : ℕ) → b ≡ emitted l r 0 → Agreement b l r 0
+left-agrees b l r checked n = ap (λ bytes. run bytes n) checked
+
+pub right-agrees : (b : List ℕ) (l r : ℕ) → b ≡ emitted l r 1 → Agreement b l r 1
+right-agrees b l r checked n = ap (λ bytes. run bytes n) checked
+
+pub last-return : run (emitted 1 2 1) 4294967292 ≡ ((1, 4294967292), ((1, 2), returned 4294967295))
+last-return = refl
+
+pub second-trap : run (emitted 1 2 1) 4294967293 ≡ ((1, 4294967293), ((1, 2), overflow 2))
+second-trap = refl
+
+pub first-trap : run (emitted 1 2 1) 4294967295 ≡ ((1, 4294967295), ((1, 2), overflow 1))
+first-trap = refl

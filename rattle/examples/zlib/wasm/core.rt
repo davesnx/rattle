@@ -5,7 +5,7 @@
 
 #[lang = "prelude"]
 pub mod prelude {
-    pub use crate::{Clone, Copy};
+    pub use crate::{Clone, Copy, Drop};
 
     pub type Vec<T> = &'static mut [T];
 }
@@ -17,6 +17,22 @@ pub trait Clone {
 
 #[lang = "copy"]
 pub trait Copy {}
+
+#[lang = "deref"]
+pub trait Deref {
+    type Target;
+    fn deref(&self) -> &Self::Target;
+}
+
+#[lang = "deref_mut"]
+pub trait DerefMut: Deref {
+    fn deref_mut(&mut self) -> &mut Self::Target;
+}
+
+#[lang = "deref_move"]
+pub trait DerefMove: Deref {
+    fn deref_move(self) -> Self::Target;
+}
 
 #[lang = "drop"]
 pub trait Drop<level l> logic l {

@@ -1,0 +1,696 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{
+    ItemId, Locals, Types, constant, get, operand, scalar, signed_leb, unsigned, wasm_type,
+};
+use mir::{Declaration, Operand, Place, Projection, Term, Ty};
+
+#[never_panics]
+fn boxed_type(types: &Types<'_>, ty: Ty) -> Option<ItemId> {
+    let Ty::Term(index) = ty else {
+        return None;
+    };
+    let Term::Named(id, args) = types.terms.get(index as usize)? else {
+        return None;
+    };
+    if *id != ItemId::root("alloc").child("boxed").child("Box") || args.len() != 1 {
+        return None;
+    }
+    match types.terms.get(args.clone().next()? as usize)? {
+        Term::Named(inner, params) if params.len() == 0 => Some(*inner),
+        _ => None,
+    }
+}
+
+#[never_panics]
+pub(super) fn object_export(
+    types: &Types<'_>,
+    name: &str,
+    mut params: mir::List<'_, Ty>,
+    result: Ty,
+    payload: &mut Option<ItemId>,
+) -> Result<bool, String> {
+    let word = Ty::Int(super::IntTy::U32);
+    let invalid = || format!("invalid managed object signature for `{name}`");
+    if name == "object_create" {
+        if params.len() != 1 || params.next() != Some(word) {
+            return Err(invalid());
+        }
+    } else if matches!(name, "object_read" | "object_edit" | "object_release") {
+        let id = boxed_type(types, params.next().ok_or_else(invalid)?).ok_or_else(invalid)?;
+        if payload.is_some() && *payload != Some(id) {
+            return Err(invalid());
+        }
+        *payload = Some(id);
+        if name == "object_edit" && params.next() != Some(word) || params.len() != 0 {
+            return Err(invalid());
+        }
+        if name == "object_release" {
+            if result != word {
+                return Err(invalid());
+            }
+            return Ok(true);
+        }
+    } else {
+        return Ok(false);
+    }
+    let owner = if name == "object_read" {
+        let Ty::Term(index) = result else {
+            return Err(invalid());
+        };
+        let Some(Term::Named(id, args)) = types.terms.get(index as usize) else {
+            return Err(invalid());
+        };
+        let mut fields = args.clone();
+        let first = fields.next().ok_or_else(invalid)?;
+        if *id != statements::tuple_id(2)
+            || args.len() != 2
+            || types.resolve(Ty::Term(fields.next().ok_or_else(invalid)?)) != word
+        {
+            return Err(invalid());
+        }
+        Ty::Term(first)
+    } else {
+        result
+    };
+    let id = boxed_type(types, owner).ok_or_else(invalid)?;
+    if payload.is_some() && *payload != Some(id) {
+        return Err(invalid());
+    }
+    *payload = Some(id);
+    Ok(true)
+}
+
+#[derive(Drop)]
+enum Shape {
+    Cell(Ty),
+    Owned(Box<Shape>),
+    Record(Vec<Shape>),
+    Enum(Vec<Shape>),
+    Array(Box<Shape>, usize),
+}
+
+#[never_panics]
+fn shape(types: &Types<'_>, ty: Ty, budget: &mut usize, depth: usize) -> Option<Shape> {
+    let depth = depth.checked_sub(1)?;
+    *budget = budget.checked_sub(1)?;
+    let ty = types.resolve(ty);
+    if scalar(ty) && ty != Ty::RawPointer {
+        return Some(Shape::Cell(ty));
+    }
+    let Ty::Term(index) = ty else {
+        return None;
+    };
+    let term = types.terms.get(index as usize)?;
+    let Term::Named(id, args) = term else {
+        let (element, n) = match term {
+            Term::FixedArray(ty, n) => (*ty, *n as usize),
+            Term::Array(ty, n) => (Ty::Term(*ty), types.number(*n)? as usize),
+            _ => return None,
+        };
+        let before = *budget;
+        let child = shape(types, element, budget, depth)?;
+        let size = before.checked_sub(*budget)?;
+        *budget = before.checked_sub(size.checked_mul(n.max(1))?)?;
+        return Some(Shape::Array(Box::new(child), n));
+    };
+    let mut children = Vec::new();
+    if *id == ItemId::root("alloc").child("boxed").child("Box") {
+        let Declaration::Type(mut definition) = types.declarations.get(id)?.get() else {
+            return None;
+        };
+        if args.len() != 1
+            || definition.generics.parameter_count != 1
+            || definition.variants.len() != 1
+        {
+            return None;
+        }
+        let mut fields = definition.variants.next()?;
+        if fields.len() != 1 || fields.next()? != Ty::Term(0) {
+            return None;
+        }
+        let ty = Ty::Term(args.clone().next()?);
+        return Some(Shape::Owned(Box::new(shape(types, ty, budget, depth)?)));
+    }
+    if types.slice(ty).is_some() {
+        children.push(shape(types, Ty::NonNull, budget, depth)?);
+        children.push(shape(types, Ty::Usize, budget, depth)?);
+        return Some(Shape::Record(children));
+    }
+    if matches!(types.lang.get(id), Some(super::LangItem::Range | super::LangItem::RangeFrom)) {
+        if args.len() != 1 || types.resolve(Ty::Term(args.clone().next()?)) != Ty::Usize {
+            return None;
+        }
+        children.push(shape(types, Ty::Usize, budget, depth)?);
+        if matches!(types.lang.get(id), Some(super::LangItem::Range)) {
+            children.push(shape(types, Ty::Usize, budget, depth)?);
+        }
+        return Some(Shape::Record(children));
+    }
+    if *id == statements::tuple_id(args.len()) {
+        for field in args.clone() {
+            children.push(shape(types, Ty::Term(field), budget, depth)?);
+        }
+    } else {
+        let Declaration::Type(mut definition) = types.declarations.get(id)?.get() else {
+            return None;
+        };
+        if args.len() != definition.generics.parameter_count as usize
+            || definition.variants.len() == 0
+        {
+            return None;
+        }
+        let mut terms = Vec::new();
+        for argument in args.clone() {
+            let ty = types.resolve(Ty::Term(argument));
+            if !scalar(ty) {
+                return None;
+            }
+            terms.push(Term::Type(ty));
+        }
+        for term in definition.generics.terms {
+            terms.push(term);
+        }
+        let members = Types {
+            terms,
+            lang: types.lang,
+            declarations: types.declarations,
+        };
+        if definition.variants.len() > 1 || definition.repr.tag.is_some() {
+            children.push(shape(types, Ty::Int(super::IntTy::U32), budget, depth)?);
+            let depth = depth.checked_sub(1)?;
+            for variant in definition.variants {
+                *budget = budget.checked_sub(1)?;
+                let mut fields = Vec::new();
+                for field in variant {
+                    fields.push(shape(&members, field, budget, depth)?);
+                }
+                children.push(Shape::Record(fields));
+            }
+            return Some(Shape::Enum(children));
+        }
+        for field in definition.variants.next()? {
+            children.push(shape(&members, field, budget, depth)?);
+        }
+    }
+    Some(Shape::Record(children))
+}
+
+#[never_panics]
+pub(super) fn destructor(
+    types: &Types<'_>,
+    id: ItemId,
+    trait_id: ItemId,
+) -> Result<ItemId, String> {
+    if let Some(decl) = types.declarations.get(&id) {
+        if let Declaration::Impl(mut implementation) = decl.get() {
+            if implementation.trait_id == trait_id && implementation.generics.parameter_count == 0 {
+                if let Some(method) = implementation.methods.next() {
+                    if method.arguments.len() == 0 {
+                        return Ok(method.function);
+                    }
+                }
+            }
+        }
+    }
+    Err(String::from("unsupported managed destructor"))
+}
+
+impl Shape {
+    #[never_panics]
+    fn flatten(&self, words: &mut Vec<Ty>) {
+        match self {
+            Shape::Cell(ty) => words.push(*ty),
+            Shape::Owned(_) => words.push(Ty::NonNull),
+            Shape::Array(child, n) => {
+                for _ in 0..*n {
+                    child.flatten(words);
+                }
+            }
+            Shape::Record(children) | Shape::Enum(children) => {
+                for child in children {
+                    child.flatten(words);
+                }
+            }
+        }
+    }
+
+    #[never_panics]
+    fn define(
+        &self,
+        structures: &mut Vec<Vec<u8>>,
+        mut init: Option<&mut Vec<u8>>,
+    ) -> Result<usize, String> {
+        let mut definition = vec![0x5f];
+        match self {
+            Shape::Cell(ty) => definition.extend_from_slice(&[1, wasm_type(*ty, true), 1]),
+            Shape::Owned(_) => definition.extend_from_slice(&[1, 0x6d, 1]),
+            Shape::Array(child, n) => {
+                let index = child.define(structures, None)?;
+                definition = array_type(index);
+                if let Some(out) = init.as_deref_mut() {
+                    for _ in 0..*n {
+                        child.define(structures, Some(out))?;
+                    }
+                }
+            }
+            Shape::Record(children) | Shape::Enum(children) => {
+                unsigned(&mut definition, children.len())?;
+                for child in children {
+                    let index = child.define(structures, init.as_deref_mut())?;
+                    definition.push(0x64);
+                    signed_leb(&mut definition, index as i64);
+                    definition.push(0);
+                }
+            }
+        }
+        let index = intern(structures, definition);
+        if let Some(out) = init {
+            out.extend_from_slice(&[
+                0xfb,
+                match self {
+                    Shape::Array(..) => 8,
+                    Shape::Record(_) | Shape::Enum(_) => 0,
+                    Shape::Cell(_) | Shape::Owned(_) => 1,
+                },
+            ]);
+            unsigned(out, index)?;
+            if let Shape::Array(_, n) = self {
+                unsigned(out, *n)?;
+            }
+        }
+        Ok(index)
+    }
+}
+
+#[never_panics]
+fn array_type(child: usize) -> Vec<u8> {
+    let mut definition = vec![0x5e, 0x64];
+    signed_leb(&mut definition, child as i64);
+    definition.push(0);
+    definition
+}
+
+#[never_panics]
+fn intern(structures: &mut Vec<Vec<u8>>, definition: Vec<u8>) -> usize {
+    if let Some(index) = structures.iter().position(|item| *item == definition) {
+        return index;
+    }
+    let index = structures.len();
+    structures.push(definition);
+    index
+}
+
+#[never_panics]
+pub(super) fn fields(types: &Types<'_>, ty: Ty) -> Option<Vec<Vec<Ty>>> {
+    let mut budget = 1024usize;
+    Some(field_words(&shape(types, ty, &mut budget, 64)?))
+}
+
+#[never_panics]
+fn field_words(shape: &Shape) -> Vec<Vec<Ty>> {
+    match shape {
+        Shape::Cell(word) => vec![vec![*word]],
+        Shape::Owned(_) => vec![vec![Ty::NonNull]],
+        Shape::Array(child, n) => {
+            let mut words = Vec::new();
+            child.flatten(&mut words);
+            vec![words; *n]
+        }
+        Shape::Record(children) | Shape::Enum(children) => {
+            let mut fields = Vec::new();
+            for child in children {
+                let mut words = Vec::new();
+                child.flatten(&mut words);
+                fields.push(words);
+            }
+            fields
+        }
+    }
+}
+
+#[never_panics]
+pub(super) fn construct(
+    out: &mut Vec<u8>,
+    types: &Types<'_>,
+    locals: &Locals,
+    ty: Ty,
+    variant: u32,
+    mut fields: mir::List<'_, Operand>,
+    structures: &mut Vec<Vec<u8>>,
+    temporary: usize,
+) -> Result<(), String> {
+    let shape = storage(types, ty)?;
+    if let Shape::Owned(inner) = &shape {
+        if variant != 0 || fields.len() != 1 {
+            return Err(String::from("invalid managed box constructor"));
+        }
+        let value = fields
+            .next()
+            .ok_or_else(|| String::from("missing managed box value"))?;
+        let index = inner.define(structures, Some(out))?;
+        out.push(0x22);
+        unsigned(out, temporary)?;
+        let mut path = Vec::new();
+        get(&mut path, temporary)?;
+        cast(&mut path, index);
+        let mut word = 0usize;
+        return transfer(
+            out,
+            locals,
+            inner,
+            Access::Store(value),
+            structures,
+            &mut path,
+            &mut word,
+        );
+    }
+    let Shape::Enum(children) = &shape else {
+        if variant != 0 {
+            return Err(String::from("unexpected managed variant"));
+        }
+        for value in fields {
+            operand(out, locals, value)?;
+        }
+        return Ok(());
+    };
+    let active = (variant as usize).saturating_add(1);
+    if !matches!(children.get(active), Some(Shape::Record(payload)) if payload.len() == fields.len())
+    {
+        return Err(String::from("invalid managed enum constructor"));
+    }
+    constant(out, variant);
+    for (n, child) in children.iter().enumerate().skip(1) {
+        if n == active {
+            for value in fields.clone() {
+                operand(out, locals, value)?;
+            }
+        } else {
+            let mut words = Vec::new();
+            child.flatten(&mut words);
+            for word in words {
+                match word {
+                    Ty::NonNull => out.extend_from_slice(&[0xd0, 0x6d]),
+                    Ty::Int(super::IntTy::U64) => out.extend_from_slice(&[0x42, 0]),
+                    _ => constant(out, 0),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn check_variant(out: &mut Vec<u8>, variant: u32) {
+    constant(out, variant);
+    out.push(0x47);
+    super::trap_if(out);
+}
+
+#[never_panics]
+pub(super) fn payload(
+    out: &mut Vec<u8>,
+    types: &Types<'_>,
+    locals: &Locals,
+    ty: Ty,
+    variant: u32,
+    field: u32,
+    start: &mut usize,
+    structures: &mut Vec<Vec<u8>>,
+) -> Result<Option<Vec<Vec<Ty>>>, String> {
+    let shape = storage(types, ty)?;
+    if let Shape::Owned(inner) = &shape {
+        if variant != 0 || field != 0 {
+            return Err(String::from("invalid managed box field"));
+        }
+        let mut path = Vec::new();
+        get(&mut path, *start)?;
+        cast(&mut path, inner.define(structures, None)?);
+        let mut word = 0usize;
+        transfer(
+            out,
+            locals,
+            inner,
+            Access::Load,
+            structures,
+            &mut path,
+            &mut word,
+        )?;
+        return Ok(None);
+    }
+    let Shape::Enum(children) = &shape else {
+        if variant != 0 {
+            return Err(String::from("unexpected managed variant"));
+        }
+        return Ok(Some(field_words(&shape)));
+    };
+    get(out, *start)?;
+    check_variant(out, variant);
+    let active = (variant as usize).saturating_add(1);
+    let Some(payload) = children.get(active) else {
+        return Err(String::from("missing managed variant"));
+    };
+    let mut prefix = Vec::new();
+    for child in children.iter().take(active) {
+        child.flatten(&mut prefix);
+    }
+    *start = start.saturating_add(prefix.len());
+    Ok(Some(field_words(payload)))
+}
+
+#[never_panics]
+fn storage(types: &Types<'_>, ty: Ty) -> Result<Shape, String> {
+    let mut budget = 1024usize;
+    shape(types, ty, &mut budget, 64).ok_or_else(|| format!("unsupported managed storage {ty:?}"))
+}
+
+#[never_panics]
+pub(super) fn allocate(
+    out: &mut Vec<u8>,
+    types: &Types<'_>,
+    ty: Ty,
+    structures: &mut Vec<Vec<u8>>,
+) -> Result<(), String> {
+    storage(types, ty)?.define(structures, Some(out))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Borrow,
+    Tag,
+    Load,
+    Store(Operand),
+}
+
+#[never_panics]
+fn field(path: &mut Vec<u8>, index: usize, number: usize) -> Result<(), String> {
+    path.extend_from_slice(&[0xfb, 2]);
+    unsigned(path, index)?;
+    unsigned(path, number)
+}
+
+#[never_panics]
+fn cast(path: &mut Vec<u8>, index: usize) {
+    path.extend_from_slice(&[0xfb, 0x16]);
+    signed_leb(path, index as i64);
+}
+
+#[never_panics]
+fn element(
+    path: &mut Vec<u8>,
+    locals: &Locals,
+    pointer: Operand,
+    advance: Option<Operand>,
+    cell: usize,
+    structures: &mut Vec<Vec<u8>>,
+) -> Result<(), String> {
+    let owner = intern(structures, array_type(cell));
+    let mut definition = vec![0x5f, 2, 0x64];
+    signed_leb(&mut definition, owner as i64);
+    definition.extend_from_slice(&[0, 0x7f, 0]);
+    let cursor = intern(structures, definition);
+    operand(path, locals, pointer)?;
+    path.extend_from_slice(&[0xfb, 0x14]);
+    signed_leb(path, cursor as i64);
+    path.extend_from_slice(&[0x04, 0x6d]);
+    for n in 0..2 {
+        operand(path, locals, pointer)?;
+        cast(path, cursor);
+        field(path, cursor, n)?;
+    }
+    if let Some(index) = advance {
+        operand(path, locals, index)?;
+        path.extend_from_slice(&[0x6a, 0xfb, 0]);
+        unsigned(path, cursor)?;
+    } else {
+        path.extend_from_slice(&[0xfb, 11]);
+        unsigned(path, owner)?;
+    }
+    path.push(0x05);
+    operand(path, locals, pointer)?;
+    if let Some(index) = advance {
+        cast(path, owner);
+        operand(path, locals, index)?;
+        path.extend_from_slice(&[0xfb, 0]);
+        unsigned(path, cursor)?;
+    }
+    path.push(0x0b);
+    Ok(())
+}
+
+#[never_panics]
+pub(super) fn access(
+    out: &mut Vec<u8>,
+    types: &Types<'_>,
+    locals: &Locals,
+    place: Place<'_>,
+    operation: Access,
+    structures: &mut Vec<Vec<u8>>,
+) -> Result<(), String> {
+    let root = storage(types, place.ty)?;
+    let mut current = &root;
+    let mut path = Vec::new();
+    let index = root.define(structures, None)?;
+    if matches!(current, Shape::Cell(Ty::Int(super::IntTy::U8 | super::IntTy::U16 | super::IntTy::U32)))
+    {
+        if let Some(Projection::Further(i)) = place.projections.clone().next() {
+            if place.projections.len() != 1 || !matches!(operation, Access::Borrow) {
+                return Err(String::from("unsupported managed slice projection"));
+            }
+            return element(out, locals, place.pointer, Some(i), index, structures);
+        }
+        if matches!(operation, Access::Borrow) && place.projections.len() == 0 {
+            return operand(out, locals, place.pointer);
+        }
+        element(&mut path, locals, place.pointer, None, index, structures)?;
+    } else {
+        operand(&mut path, locals, place.pointer)?;
+    }
+    cast(&mut path, index);
+    for projection in place.projections {
+        let index = current.define(structures, None)?;
+        current = match (projection, current) {
+            (Projection::Field(0, 0), Shape::Owned(inner)) => {
+                field(&mut path, index, 0)?;
+                cast(&mut path, inner.define(structures, None)?);
+                inner
+            }
+            (Projection::Field(variant, n), Shape::Enum(children)) => {
+                out.extend_from_slice(&path);
+                tag(out, index, children, structures)?;
+                check_variant(out, variant);
+                let active = (variant as usize).saturating_add(1);
+                let Some(payload) = children.get(active) else {
+                    return Err(String::from("missing managed variant"));
+                };
+                field(&mut path, index, active)?;
+                field(&mut path, payload.define(structures, None)?, n as usize)?;
+                let Shape::Record(fields) = payload else {
+                    return Err(String::from("invalid managed payload"));
+                };
+                fields
+                    .get(n as usize)
+                    .ok_or_else(|| String::from("missing managed field"))?
+            }
+            (Projection::Field(0, n), Shape::Record(children)) => {
+                field(&mut path, index, n as usize)?;
+                children
+                    .get(n as usize)
+                    .ok_or_else(|| String::from("missing managed field"))?
+            }
+            (Projection::Element(i), Shape::Array(child, _)) => {
+                operand(&mut path, locals, i)?;
+                path.extend_from_slice(&[0xfb, 11]);
+                unsigned(&mut path, index)?;
+                child
+            }
+            _ => return Err(String::from("unsupported managed projection")),
+        };
+    }
+    if matches!(operation, Access::Tag) {
+        let Shape::Enum(children) = current else {
+            return Err(String::from("expected a managed enum"));
+        };
+        out.append(&mut path);
+        return tag(out, current.define(structures, None)?, children, structures);
+    }
+    if matches!(operation, Access::Borrow) {
+        out.append(&mut path);
+        return Ok(());
+    }
+    let mut word = 0usize;
+    transfer(
+        out, locals, current, operation, structures, &mut path, &mut word,
+    )
+}
+
+#[never_panics]
+fn tag(
+    out: &mut Vec<u8>,
+    index: usize,
+    children: &[Shape],
+    structures: &mut Vec<Vec<u8>>,
+) -> Result<(), String> {
+    let tag = children
+        .first()
+        .ok_or_else(|| String::from("missing managed discriminant"))?;
+    field(out, index, 0)?;
+    field(out, tag.define(structures, None)?, 0)
+}
+
+#[never_panics]
+fn transfer(
+    out: &mut Vec<u8>,
+    locals: &Locals,
+    current: &Shape,
+    operation: Access,
+    structures: &mut Vec<Vec<u8>>,
+    path: &mut Vec<u8>,
+    word: &mut usize,
+) -> Result<(), String> {
+    let index = current.define(structures, None)?;
+    match current {
+        Shape::Array(child, n) => {
+            for i in 0..*n {
+                let start = path.len();
+                constant(path, i as u32);
+                path.extend_from_slice(&[0xfb, 11]);
+                unsigned(path, index)?;
+                transfer(out, locals, child, operation, structures, path, word)?;
+                path.truncate(start);
+            }
+        }
+        Shape::Record(children) | Shape::Enum(children) => {
+            for (n, child) in children.iter().enumerate() {
+                let start = path.len();
+                field(path, index, n)?;
+                transfer(out, locals, child, operation, structures, path, word)?;
+                path.truncate(start);
+            }
+        }
+        Shape::Cell(_) | Shape::Owned(_) => {
+            out.extend_from_slice(path);
+            if let Access::Store(value) = operation {
+                if let Operand::Copy(local) = value {
+                    let (start, end) = locals.read(local)?;
+                    let slot = start.saturating_add(*word);
+                    if slot >= end {
+                        return Err(String::from("managed store exceeds source"));
+                    }
+                    get(out, slot)?;
+                } else {
+                    operand(out, locals, value)?;
+                }
+                out.extend_from_slice(&[0xfb, 5]);
+                unsigned(out, index)?;
+                out.push(0);
+            } else {
+                field(out, index, 0)?;
+            }
+            *word = word.saturating_add(1);
+        }
+    }
+    Ok(())
+}
