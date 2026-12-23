@@ -37,8 +37,11 @@ steps:
 options:
   --unproved                allow an executable with no verdict; build and link require this
   --target wasm-js          build an unproved WebAssembly module from source crates
+  --target wasm-gc          use managed Wasm storage for wasm-js source crates
   --wasm-export NAME        export a public root function by name; repeat for each export
   --wasm-check NAME         check compress_bound or the full codec (codec)
+  --wasm-tree-candidate FILE
+                            write an AnTT check for FILE and the wasm-gc tree fixture's MIR
   --incremental             make build run again for each line of its standard input, redoing only
                             what has changed; it prints `ok` or `failed` after each build
   --watch                   the same, but each time that one of its files changes
@@ -188,6 +191,8 @@ pub struct Arguments<'a> {
     pub target: BuildTarget,
     pub wasm_exports: Vec<&'a str>,
     pub wasm_check: Option<&'a str>,
+    pub wasm_gc: bool,
+    pub wasm_tree_candidate: Option<&'a str>,
     pub crate_name: &'a str,
     pub library_crates: Vec<&'a str>,
     /// Each with its crate's name first.
@@ -249,6 +254,8 @@ impl<'a> Arguments<'a> {
             target: BuildTarget::X64Linux,
             wasm_exports: Vec::new(),
             wasm_check: None,
+            wasm_gc: false,
+            wasm_tree_candidate: None,
             crate_name: "",
             library_crates: Vec::new(),
             features: Vec::new(),
@@ -352,12 +359,31 @@ impl<'a> Arguments<'a> {
             return Err(String::from("error: only -O3 takes a `--profile`"));
         }
         check_unproved(arguments.step, allows_unproved)?;
+        if let Some(path) = arguments.wasm_tree_candidate {
+            if !arguments.wasm_gc
+                || arguments.is_incremental
+                || arguments.wasm_exports.len() != 1
+                || !arguments.wasm_exports.contains(&"tree")
+                || arguments.output == path
+                || !arguments.output.ends_with(".cert")
+                || !path.ends_with(".wasm")
+            {
+                return Err(String::from(
+                    "error: --wasm-tree-candidate needs a .wasm input, a one-shot wasm-gc build with only --wasm-export tree and a .cert output",
+                ));
+            }
+        }
         if arguments.target == BuildTarget::WasmJs {
+            let target = if arguments.wasm_gc {
+                "wasm-gc"
+            } else {
+                "wasm-js"
+            };
             if !matches!(arguments.step, Step::Build) {
-                return Err(String::from("error: only `build --unproved` takes `--target wasm-js`"));
+                return Err(format!("error: only `build --unproved` takes `--target {target}`"));
             }
             if let Some(option) = native_option {
-                return Err(format!("error: wasm-js doesn't take `{option}`"));
+                return Err(format!("error: {target} doesn't take `{option}`"));
             }
             if matches!(arguments.level, Some(Level::Baseline))
                 || arguments.profile.is_some()
@@ -368,7 +394,10 @@ impl<'a> Arguments<'a> {
                 || arguments.refuses_fallback
                 || arguments.asks_for_notes
             {
-                return Err(String::from("error: wasm-js doesn't support native build options"));
+                return Err(format!("error: {target} doesn't support native build options"));
+            }
+            if arguments.wasm_gc && arguments.wasm_check.is_some() {
+                return Err(String::from("error: `--wasm-check` needs `--target wasm-js`"));
             }
             if let Some(name) = arguments.wasm_check {
                 if name != "compress_bound" && name != "codec" {
@@ -640,12 +669,17 @@ impl<'a> Arguments<'a> {
                 "error: repeated `--target`",
             )),
             "--target" if value == "wasm-js" => self.target = BuildTarget::WasmJs,
+            "--target" if value == "wasm-gc" => {
+                self.target = BuildTarget::WasmJs;
+                self.wasm_gc = true;
+            }
             "--target" => return Err(format!("error: unknown build target `{value}`")),
             "--wasm-export" => self.wasm_exports.push(value),
             "--wasm-check" if self.wasm_check.is_some() => return Err(String::from(
                 "error: repeated `--wasm-check`",
             )),
             "--wasm-check" => self.wasm_check = Some(value),
+            "--wasm-tree-candidate" => self.wasm_tree_candidate = Some(value),
             "--crate-name" => self.crate_name = parse_name(value)?,
             "--library-crates" => self.library_crates = parse_names(value)?,
             "--feature" => self.features.push(parse_feature(value)?),

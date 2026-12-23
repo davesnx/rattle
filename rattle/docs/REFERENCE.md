@@ -57,7 +57,76 @@ With `--incremental` or `--watch`, the compiler reuses unchanged crates and writ
 
 Exported functions accept and return `i32`, `u32`, `isize` and `usize` as WebAssembly `i32` values. JavaScript sees signed results. Use `result >>> 0` to read an unsigned result. Constants and static initializers use 32-bit pointers and a 32-bit `usize`.
 
-An export can also take `&[u8]` or `&mut [u8]`. Pass two `i32` arguments for each slice: its byte offset in the exported `memory`, then its byte length. Check that both are unsigned 32-bit integers before calling from JavaScript. The call traps if the slice starts below 16 MiB, extends past the current memory, or overlaps another argument and either slice is mutable.
+`rattle build --unproved --target wasm-gc` selects experimental managed storage for the same `#![targets("wasm-js")]` source crates. It requires an engine with WasmGC support. Integer and object exports run without linear memory. An export with host byte slices adds linear memory to the module. The compiler uses GC structs and arrays for addressable locals in managed functions, including nested non-generic records and fixed arrays. A helper can mutate a borrowed field or array element. Copying the aggregate preserves independent values. See the [tree test](../tests/unproved/wasm-gc-tree.test.mjs).
+
+Internal functions can borrow a fixed byte array as `&[u8]` or `&mut [u8]`. A subslice such as `&mut bytes[a..b]` retains the backing array, an element offset and its own length. Writes change the original array. Indexing past the view traps even when the backing array has more elements. See the [array and subslice test](../tests/unproved/wasm-gc-web.test.mjs).
+
+Managed enums store a 32-bit variant index and separate fields for each variant. Construction clears inactive payloads. Field access checks the index before reading or mutating a payload. Copying an enum preserves its variant and copies its fields by value. The [managed web test](../tests/unproved/wasm-gc-web.test.mjs) exercises an enum with a `u64` type argument.
+
+For `alloc::boxed::Box<T>`, build with `--library-crates core,alloc` and the web crates `core=examples/zlib/wasm/core.rt` and `alloc=examples/zlib/wasm/alloc.rt,core`. Include both dependencies in `app=app.rt,core,alloc`. `Box::new` allocates managed storage. Moving the box transfers its reference. Dereferencing supports reads, writes and moving the value out. Rattle runs `Drop` at the end of the owner's scope, including on early return. Collection reclaims storage separately. This subset supports scalar values and non-generic named payloads with a statically resolved destructor. Recursive boxes and custom allocators are unsupported.
+
+The managed emitter limits a type to 64 nested levels and 1,024 nodes after expanding fields, variant payloads and array elements. Managed functions reject raw address conversions and heap allocation through `map_pages`. The [relocation proof](../compiler/backend/wasm/gc/src/Lib.antt) covers live paths in an abstract heap. The compiler gives no proof verdict for managed modules.
+
+#### Check the managed tree fixture
+
+For the [tree fixture](../tests/wasm-gc-tree.rt), repeat the one-shot `wasm-gc` build with `--wasm-export tree --wasm-tree-candidate tree.wasm --output tree.cert`. This writes AnTT source. Generating the file does not check the proof. The [qualification test](../tests/wasm-gc-qualification.test.mjs) installs it as `src/Lib.antt` in a temporary project and runs `antt check --no-cache`.
+
+The compiler recognizes the fixture's packed MIR, including both helper calls, and extracts two initial values from 0 through 63 and the borrowed child index. AnTT checks all 494 candidate bytes against the [instruction templates](../compiler/backend/wasm/gc/src/Tree.antt) and proves that the selected live field retains its value under the modeled heap relocation.
+
+The [execution proof](../compiler/backend/wasm/gc/src/Execution.antt) compares the final root, saved copy and outcome with the recognized MIR for every `u32` input. It reads operands at fixed offsets for the two trees, the calls to `edit` and `set`, the field write and the returns. The outcome distinguishes a return from overflow at either addition. The model treats a nonzero high word of the widened sum as overflow.
+
+The proof assumes the MIR recognizer is correct, allocation succeeds, and the engine implements the checked instruction sequences as modeled. It represents the two fresh trees as independent pairs. The relocation theorem is separate. This is a fixture-specific model of instruction groups, without a general Wasm interpreter or a proof of engine behavior. Other MIR shapes receive no certificate. Keep using `--unproved`.
+
+#### Persistent JavaScript objects
+
+Use `--wasm-export` once for each of these four public functions. Replace `Tree` with the same non-generic named type throughout. The compiler checks their signatures together. Return the owner from each read and edit. Release consumes it and returns an application-defined `u32`.
+
+```text
+object_create(u32) -> Box<Tree>
+object_read(Box<Tree>) -> (Box<Tree>, u32)
+object_edit(Box<Tree>, u32) -> Box<Tree>
+object_release(Box<Tree>) -> u32
+```
+
+Pass the compiled `WebAssembly.Module` to [bindObjects](../library/wasm-gc/objects.mjs). Each binding creates a private instance. Keep access to the raw exports private because handle checks run in JavaScript.
+
+```js
+import { bindObjects } from "./library/wasm-gc/objects.mjs";
+
+const trees = bindObjects(module);
+const tree = trees.create(3);
+trees.edit(tree, 12);
+trees.edit(tree, current => current + 4);
+const value = trees.read(tree);
+const result = trees.release(tree);
+```
+
+`edit` accepts a `u32` or a synchronous callback returning one. During the callback, reads, edits and releases of the same handle throw `TypeError`. Other handles remain available. If the callback throws or returns an invalid value, the binding skips the edit and unlocks the handle. Any effects of `object_read` remain.
+
+Call `release` once to run Rattle cleanup. Losing the handle does not run `Drop`. A Wasm trap invalidates the affected handle without retrying cleanup. Released, trapped, forged and foreign handles throw `TypeError` on subsequent access.
+
+#### UTF-8 and mutable buffers
+
+For `wasm-gc`, the compiler uses linear storage for an export taking `&[u8]` or `&mut [u8]` and all functions reached through that export. A helper called from both kinds of export gets two implementations. Managed references cannot cross this boundary.
+
+[bindBuffers](../library/wasm-gc/buffers.mjs) accepts exports with signature `(&[u8], &mut [u8]) -> i32` or `(&[u8], &mut [u8], u32) -> i32`. Keep the compiler's `rattle.buffers.v1` custom sections when packaging the module. Each section names one compatible export.
+
+```js
+import { bindBuffers } from "./library/wasm-gc/buffers.mjs";
+
+const buffers = bindBuffers(module);
+const written = buffers.call("compress_level", input, output, 6);
+```
+
+Pass fixed, unshared `Uint8Array` views totaling at most 64 MiB. The binding copies both views into a private instance. A nonnegative result specifies how many leading output bytes to copy back. A negative result leaves the output unchanged. An oversized result or a trap throws, skips copy-back and discards the instance. The next call creates a fresh one.
+
+The optional `u32` argument can be a synchronous callback returning a number. The binding reserves both views before invoking it. Reentry into the same binding fails. Other bindings from the same JavaScript module reject overlapping access when either view is mutable. These checks cannot prevent direct JavaScript writes to a view.
+
+For a UTF-8 transform, use `buffers.text("transform", inputString, outputCapacityInBytes, mode)`. The binding rejects unpaired surrogates, encodes the input as UTF-8 and decodes the returned prefix strictly, preserving a leading byte order mark. A negative result throws `RangeError`. Rattle receives byte slices. See the [mixed module test](../tests/unproved/wasm-gc-web.test.mjs).
+
+#### Linear memory ABI
+
+With either Wasm target, an export can take `&[u8]` or `&mut [u8]`. Pass two `i32` arguments for each slice: its byte offset in the exported `memory`, then its byte length. Check that both are unsigned 32-bit integers before calling from JavaScript. The call traps if the slice starts below 16 MiB, extends past the current memory, or overlaps another argument and either slice is mutable.
 
 Modules that use memory reserve the first 16 MiB for the stack, including a 64-byte guard. The host starts with 64 KiB above the stack. Grow `memory` as needed up to 512 MiB total and recreate JavaScript views after growth. Discard the instance after a trap, which can interrupt stack cleanup. See the [Adler-32 example](../examples/zlib/README.md#compute-adler-32-with-wasm-js).
 

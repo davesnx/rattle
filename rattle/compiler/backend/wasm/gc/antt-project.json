@@ -1,0 +1,7 @@
+{
+  "name": "WasmGC",
+  "mounts": {
+    "std": "../../../../antt/lib"
+  },
+  "native-extensions": ["nat"]
+}

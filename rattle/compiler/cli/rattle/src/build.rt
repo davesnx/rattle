@@ -53,15 +53,20 @@ pub fn build(
 {
     let listed = crates::parse(&arguments.inputs, arguments)?;
     if arguments.target == resolve::BuildTarget::WasmJs {
+        let target = if arguments.wasm_gc {
+            "wasm-gc"
+        } else {
+            "wasm-js"
+        };
         if listed.iter().any(
             |it|
                 panics_only_if { ⊥ }
             { it.built().is_some() },
         ) {
-            return Err(String::from("error: wasm-js requires source crates"));
+            return Err(format!("error: {target} requires source crates"));
         }
         if arguments.wasm_exports.is_empty() {
-            return Err(String::from("error: wasm-js needs at least one `--wasm-export`"));
+            return Err(format!("error: {target} needs at least one `--wasm-export`"));
         }
     }
     if arguments.is_incremental {

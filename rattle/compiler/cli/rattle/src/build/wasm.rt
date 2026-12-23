@@ -3,7 +3,9 @@
 
 //! A source build's reachable functions, in WebAssembly binary format.
 
+mod gc;
 mod memory;
+mod tree;
 mod ranges;
 mod layouts;
 
@@ -40,6 +42,9 @@ pub fn source(session: &Session, name: &str, units: Vec<Arc<Unit>>) -> Source {
     for item in session.items().added() {
         if let Some(
             kind @ (LangItem::RefSlice
+            | LangItem::Drop
+            | LangItem::DropForCopy
+            | LangItem::DropForMut
             | LangItem::MutSlice
             | LangItem::RangeFrom
             | LangItem::Range),
@@ -80,7 +85,7 @@ fn exported(sources: &[&Source], name: &str) -> Result<ItemId, String> {
     found.ok_or_else(|| format!("error: no public root function named `{name}` for Wasm export"))
 }
 
-type Instance = (ItemId, Vec<Argument>);
+type Instance = (ItemId, Vec<Argument>, bool);
 
 #[derive(Drop)]
 struct Reachable {
@@ -109,6 +114,11 @@ impl Reachable {
 pub fn write(sources: &[&Source], arguments: &Arguments<'_>) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
+    if let Some(path) = arguments.wasm_tree_candidate {
+        let candidate = disk::read(path)?;
+        let check = tree::certificate(sources, &candidate)?;
+        return write_checked(arguments, check.as_bytes());
+    }
     let (bytes, layouts) = emit(sources, arguments)?;
     if let Some(check) = layouts {
         layouts::check(check, arguments)?;
@@ -144,6 +154,9 @@ fn emit(
             "error: --wasm-check requires the default Wasm lowering; omit -O3",
         ));
     }
+    let managed = args.wasm_gc;
+    let target = if managed { "wasm-gc" } else { "wasm-js" };
+    let mut structures = Vec::new();
     let mut functions: HashMap<ItemId, &Named<PackedFunction>> = HashMap::new();
     let mut declarations = HashMap::new();
     let mut forbidden = HashSet::new();
@@ -189,8 +202,41 @@ fn emit(
         heap: false,
     };
     let (mut decode, mut level, mut encode_index) = (None, None, None);
+    let mut bindings = Vec::new();
     for &name in names {
-        let id = (exported(sources, name)?, Vec::new());
+        let root = exported(sources, name)?;
+        let mut use_gc = managed;
+        if managed
+            && let Some(function) = functions.get(&root)
+        {
+            let mut function = function.item().get();
+            let types = Types {
+                terms: function.generics.terms.collect(),
+                lang: &lang,
+                declarations: &declarations,
+            };
+            use_gc = !function
+                .parameters
+                .clone()
+                .any(|ty| matches!(types.slice(ty), Some((_, IntTy::U8))));
+            if !use_gc
+                && function.result == Ty::Int(IntTy::I32)
+                && function.parameters.next().and_then(|ty| types.slice(ty))
+                    == Some((false, IntTy::U8))
+                && function.parameters.next().and_then(|ty| types.slice(ty))
+                    == Some((true, IntTy::U8))
+                && (function.parameters.len() == 0
+                    || function.parameters.len() == 1
+                        && function.parameters.next() == Some(Ty::Int(IntTy::U32)))
+            {
+                let mut binding = Vec::new();
+                bytes(&mut binding, b"rattle.buffers.v1")?;
+                binding.extend_from_slice(name.as_bytes());
+                bindings.push(0);
+                bytes(&mut bindings, &binding)?;
+            }
+        }
+        let id = (root, Vec::new(), use_gc);
         if next.numbers.contains_key(&id) {
             return Err(format!("error: duplicate Wasm export `{name}`"));
         }
@@ -204,34 +250,52 @@ fn emit(
     }
 
     let (mut signatures, mut indices, mut code) = (Vec::new(), Vec::new(), Vec::new());
+    let mut payload = None;
+    let objects = managed
+        && names.contains(&"object_create")
+        && names.contains(&"object_release")
+        && names.contains(&"object_read")
+        && names.contains(&"object_edit");
     let mut index = 0usize;
-    while let Some((id, arguments)) = next.order.get(index).cloned() {
+    while let Some((id, arguments, use_gc)) = next.order.get(index).cloned() {
         let Some(function) = functions.get(&id) else {
             return Err(String::from("error: Wasm export reaches a foreign or missing function"));
         };
         let name = function.name().as_str();
         if forbidden.contains(&id) {
-            return Err(format!("error: wasm-js can't call foreign function `{name}`"));
+            return Err(format!("error: {target} can't call foreign function `{name}`"));
         }
         let body = encode(
             function.item().get(),
             arguments,
             &lang,
             &declarations,
-            index < names.len(),
+            names.get(index).copied(),
+            objects,
+            &mut payload,
             &mut signatures,
             &mut next,
-            optimize,
+            optimize && !use_gc,
             &candidates,
             None,
+            use_gc,
+            &mut structures,
         )
-        .map_err(|why| format!("error: wasm-js can't compile `{name}`: {why}"))?;
-        unsigned(&mut indices, index)?;
+        .map_err(|why| format!("error: {target} can't compile `{name}`: {why}"))?;
         bytes(&mut code, &body)?;
         index = index.saturating_add(1);
     }
     let mut module = vec![0, 97, 115, 109, 1, 0, 0, 0];
-    section(&mut module, 1, index, signatures)?;
+    let offset = structures.len();
+    for body in 0..index {
+        unsigned(&mut indices, offset.saturating_add(body))?;
+    }
+    let mut definitions = Vec::new();
+    for mut structure in structures {
+        definitions.append(&mut structure);
+    }
+    definitions.append(&mut signatures);
+    section(&mut module, 1, offset.saturating_add(index), definitions)?;
     let mut exports = Vec::new();
     for (body, name) in names.iter().enumerate() {
         bytes(&mut exports, name.as_bytes())?;
@@ -242,7 +306,7 @@ fn emit(
         if next.heap || !buffers.is_empty() {
             let entry = memory::entry(body, *parameters, buffers, next.heap)?;
             unsigned(&mut exports, index)?;
-            unsigned(&mut indices, body)?;
+            unsigned(&mut indices, offset.saturating_add(body))?;
             bytes(&mut code, &entry)?;
             index = index.saturating_add(1);
         } else {
@@ -265,6 +329,7 @@ fn emit(
         exports,
     )?;
     section(&mut module, 10, index, code)?;
+    module.append(&mut bindings);
     let mut evidence = None;
     if let Some(name) = check {
         let root = exported(sources, "compress_bound")?;
@@ -304,7 +369,7 @@ fn check_bound(
     };
     let mut table = Vec::new();
     let buffers = if let Some((decode, level, encode)) = buffers {
-        let (decoder, _) = reachable.order.get(decode)?;
+        let (decoder, _, _) = reachable.order.get(decode)?;
         let mut body = functions.get(decoder)?.item().get().body;
         let len = loop {
             match body.next()? {
@@ -315,13 +380,13 @@ fn check_bound(
         };
         let narrow = reachable
             .numbers
-            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U8))]))?;
+            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U8))], false))?;
         let wide = reachable
             .numbers
-            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U32))]))?;
+            .get(&(len, vec![Argument::Type(Ty::Int(IntTy::U32))], false))?;
         let mut has_copy = false;
         let layouts = reachable.layouts.as_ref()?;
-        for (index, (id, args)) in reachable.order.iter().enumerate() {
+        for (index, (id, args, _)) in reachable.order.iter().enumerate() {
             let source = functions.get(id)?.item();
             let (locals, parameters, width, members) = layouts.get(index)?;
             let (sizes, _) = locals.split_at_checked(*parameters)?;
@@ -441,8 +506,10 @@ fn scalar(ty: Ty) -> bool {
 }
 
 #[never_panics]
-fn wasm_type(ty: Ty) -> u8 {
-    if ty == Ty::Int(IntTy::U64) {
+fn wasm_type(ty: Ty, managed: bool) -> u8 {
+    if managed && ty == Ty::NonNull {
+        0x6d
+    } else if ty == Ty::Int(IntTy::U64) {
         0x7e
     } else {
         0x7f
@@ -468,14 +535,19 @@ impl<'a> Types<'a> {
     }
 
     #[never_panics]
-    fn argument(&self, arg: GenericArg) -> Option<Argument> {
+    fn argument(&self, arg: GenericArg, managed: bool) -> Option<Argument> {
         let GenericArg::Known(index) = arg else {
             return None;
         };
         match self.terms.get(index as usize)? {
             Term::Type(ty) if scalar(*ty) => Some(Argument::Type(*ty)),
+            Term::Named(id, args) if managed && args.len() == 0 => Some(Argument::Named(*id)),
             Term::Const(value) => Some(Argument::Const(*value)),
-            Term::Impl(id, args) if args.len() == 0 => Some(Argument::Impl(*id)),
+            Term::Impl(id, args)
+                if args.len() == 0
+                    || managed
+                        && matches!(self.lang.get(id), Some(LangItem::DropForCopy | LangItem::DropForMut)) =>
+                Some(Argument::Impl(*id)),
             _ => None,
         }
     }
@@ -537,8 +609,11 @@ impl<'a> Types<'a> {
     }
 
     #[never_panics]
-    fn fields(&self, ty: Ty) -> Option<Vec<Vec<Ty>>> {
+    fn fields(&self, ty: Ty, managed: bool) -> Option<Vec<Vec<Ty>>> {
         let ty = self.resolve(ty);
+        if managed {
+            return gc::fields(self, ty);
+        }
         if scalar(ty) {
             return Some(vec![vec![ty]]);
         }
@@ -909,12 +984,16 @@ fn encode<'a>(
     arguments: Vec<Argument>,
     lang: &'a HashMap<ItemId, LangItem>,
     declarations: &'a HashMap<ItemId, &'a PackedDeclaration>,
-    exported: bool,
+    export: Option<&str>,
+    objects: bool,
+    payload: &mut Option<ItemId>,
     signatures: &mut Vec<u8>,
     next: &mut Reachable,
     optimize: bool,
     candidates: &HashMap<ItemId, (&PackedFunction, usize)>,
     inline: Option<(usize, &mut Vec<u8>, &[ranges::Range])>,
+    managed: bool,
+    structures: &mut Vec<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
     if function.generics.parameter_count as usize != arguments.len()
         || !matches!(function.entry, Entry::Start)
@@ -925,6 +1004,7 @@ fn encode<'a>(
     for argument in arguments {
         terms.push(match argument {
             Argument::Type(ty) => Term::Type(ty),
+            Argument::Named(id) => Term::Named(id, List::empty()),
             Argument::Const(n) => Term::Const(n),
             Argument::Impl(id) => Term::Impl(id, List::empty()),
         });
@@ -941,25 +1021,42 @@ fn encode<'a>(
         Some((offset, _, _)) => *offset,
         None => 0,
     };
+    let exported = export.is_some();
+    let object = if objects
+        && let Some(name) = export
+    {
+        gc::object_export(
+            &types,
+            name,
+            function.parameters.clone(),
+            function.result,
+            payload,
+        )?
+    } else {
+        false
+    };
     let mut parameters = Vec::new();
     let mut buffers = Vec::new();
     let mut indices = Vec::new();
     let mut local_types = Vec::new();
     for ty in function.parameters {
         let start = parameters.len();
-        if exported && !integer(ty) {
+        if exported && !object && !integer(ty) {
+            if managed {
+                return Err(String::from("managed exports require integer parameters"));
+            }
             let Some((mutable, IntTy::U8)) = types.slice(ty) else {
                 return Err(format!("unsupported parameter {ty:?}"));
             };
             buffers.push((start, mutable));
             next.memory = true;
         }
-        let Some(fields) = types.fields(ty) else {
+        let Some(fields) = types.fields(ty, managed) else {
             return Err(format!("unsupported parameter {ty:?}"));
         };
         for field in fields {
             for word in field {
-                parameters.push(wasm_type(word));
+                parameters.push(wasm_type(word, managed));
             }
         }
         indices.push(Some((
@@ -972,16 +1069,16 @@ fn encode<'a>(
         signatures.push(0x60);
         bytes(signatures, &parameters)?;
     }
-    if exported && !integer(function.result) {
+    if exported && !object && !integer(function.result) {
         return Err(format!("unsupported result {:?}", function.result));
     }
-    let Some(results) = types.fields(function.result) else {
+    let Some(results) = types.fields(function.result, managed) else {
         return Err(format!("unsupported result {:?}", function.result));
     };
     let mut returns = Vec::new();
     for field in results {
         for word in field {
-            returns.push(wasm_type(word));
+            returns.push(wasm_type(word, managed));
         }
     }
     if inline.is_none() {
@@ -993,13 +1090,13 @@ fn encode<'a>(
     for ty in function.variables {
         local_types.push(types.resolve(ty));
         initialized.push(false);
-        if let Some(fields) = types.fields(ty) {
+        if let Some(fields) = types.fields(ty, managed) {
             let start = base
                 .saturating_add(parameters.len())
                 .saturating_add(variables.len());
             for field in fields {
                 for word in field {
-                    variables.push(wasm_type(word));
+                    variables.push(wasm_type(word, managed));
                 }
             }
             indices.push(Some((
@@ -1095,6 +1192,9 @@ fn encode<'a>(
         initialized: Some(initialized),
     };
     variables.extend_from_slice(&[0x7f, 0x7e]);
+    if managed {
+        variables.push(0x6d);
+    }
     let mut out = Vec::new();
     let nested = inline.is_some();
     let mut inputs: &[ranges::Range] = &[];
@@ -1254,6 +1354,63 @@ fn encode<'a>(
             call = call.saturating_add(1);
         }
         match statement {
+            Statement::Assign(local, _)
+                if managed && locals.ty(Operand::Copy(local))? == Ty::RawPointer => return Err(
+                String::from("managed references have no byte address"),
+            ),
+            Statement::WithStorage(local, ty, body) if managed => {
+                gc::allocate(&mut out, &types, ty, structures)?;
+                locals.assign(&mut out, local)?;
+                walk.enter(body, Frame::Storage(0));
+            }
+            Statement::Store(place, value) if managed => {
+                gc::access(
+                    &mut out,
+                    &types,
+                    &locals,
+                    place,
+                    gc::Access::Store(value),
+                    structures,
+                )?;
+            }
+            Statement::Assign(local, Rvalue::VariantAt(place)) if managed => {
+                gc::access(
+                    &mut out,
+                    &types,
+                    &locals,
+                    place,
+                    gc::Access::Tag,
+                    structures,
+                )?;
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Assign(local, Rvalue::Load(place)) if managed => {
+                gc::access(
+                    &mut out,
+                    &types,
+                    &locals,
+                    place,
+                    gc::Access::Load,
+                    structures,
+                )?;
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Assign(local, Rvalue::AddressOf(place)) if managed => {
+                gc::access(
+                    &mut out,
+                    &types,
+                    &locals,
+                    place,
+                    gc::Access::Borrow,
+                    structures,
+                )?;
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Bulk(..)
+            | Statement::Assign(
+                _,
+                Rvalue::Intrinsic(Intrinsic::Addr | Intrinsic::WithAddr | Intrinsic::MapPages, _),
+            ) if managed => return Err(String::from("managed references have no byte address")),
             Statement::WithStorage(local, ty, body) => {
                 next.memory = true;
                 let previous = storage;
@@ -1275,7 +1432,7 @@ fn encode<'a>(
                 locals.assign(&mut out, local)?;
             }
             Statement::Assign(local, value)
-                if matches!(locals.indices.get(local as usize), Some(None)) => {
+                if !managed && matches!(locals.indices.get(local as usize), Some(None)) => {
                 let Some(Statement::Store(place, Operand::Copy(source))) = walk.next() else {
                     return Err(format!("unsupported local {local}"));
                 };
@@ -1290,6 +1447,20 @@ fn encode<'a>(
                     return Err(String::from("unsupported constant argument"));
                 };
                 constant(&mut out, n);
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Assign(local, Rvalue::Intrinsic(Intrinsic::Repeat(_), mut args))
+                if managed => {
+                let Some(value) = args.next() else {
+                    return Err(String::from("missing array element"));
+                };
+                let ty = locals.ty(Operand::Copy(local))?;
+                let Some(fields) = types.fields(ty, true) else {
+                    return Err(String::from("unsupported managed array"));
+                };
+                for _ in fields {
+                    operand(&mut out, &locals, value)?;
+                }
                 locals.assign(&mut out, local)?;
             }
             Statement::Assign(local, Rvalue::Load(place)) => {
@@ -1419,14 +1590,29 @@ fn encode<'a>(
                 out.push(0x6c);
                 locals.assign(&mut out, local)?;
             }
+            Statement::Assign(local, Rvalue::Construct(ty, variant, fields)) if managed => {
+                gc::construct(
+                    &mut out,
+                    &types,
+                    &locals,
+                    ty,
+                    variant,
+                    fields,
+                    structures,
+                    scratch.saturating_add(1),
+                )?;
+                locals.assign(&mut out, local)?;
+            }
             Statement::Assign(local, value) => {
-                expression(&mut out, value, &types, &locals, scratch)?;
+                expression(
+                    &mut out, value, &types, &locals, scratch, managed, structures,
+                )?;
                 locals.assign(&mut out, local)?;
             }
             Statement::Call(local, FunctionRef::Function(id, terms), arguments) => {
                 let mut specialization = Vec::new();
                 for term in terms {
-                    let Some(argument) = types.argument(term) else {
+                    let Some(argument) = types.argument(term, managed) else {
                         return Err(format!("unsupported generic argument {term:?}"));
                     };
                     specialization.push(argument);
@@ -1454,18 +1640,22 @@ fn encode<'a>(
                             specialization,
                             lang,
                             declarations,
+                            None,
                             false,
+                            payload,
                             signatures,
                             next,
                             optimize,
                             candidates,
                             Some((offset, &mut variables, facts)),
+                            managed,
+                            structures,
                         )?;
                         out.extend_from_slice(&code);
                     }
                     _ => {
                         out.push(0x10);
-                        unsigned(&mut out, next.include((id, specialization)))?;
+                        unsigned(&mut out, next.include((id, specialization, managed)))?;
                     }
                 }
                 locals.assign(&mut out, local)?;
@@ -1585,6 +1775,27 @@ fn encode<'a>(
             Statement::Unreachable | Statement::Abort(_) => {
                 out.push(0);
                 locals.initialized = None;
+            }
+            Statement::Call(local, FunctionRef::Method(witness, trait_id, 0, terms), mut arguments)
+                if managed
+                    && matches!(lang.get(&trait_id), Some(LangItem::Drop))
+                    && terms.len() == 0
+                    && arguments.len() == 1 => {
+                let Some(Argument::Impl(id)) = types.argument(witness, managed) else {
+                    return Err(String::from("unsupported managed Drop witness"));
+                };
+                if matches!(lang.get(&id), Some(LangItem::DropForCopy | LangItem::DropForMut)) {
+                    constant(&mut out, 0);
+                } else {
+                    let target = gc::destructor(&types, id, trait_id)?;
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| String::from("missing Drop receiver"))?;
+                    operand(&mut out, &locals, value)?;
+                    out.push(0x10);
+                    unsigned(&mut out, next.include((target, Vec::new(), managed)))?;
+                }
+                locals.assign(&mut out, local)?;
             }
             Statement::Call(..) => return Err(String::from("indirect or trait method call")),
             _ => return Err(String::from("unsupported control flow or statement")),
@@ -1797,6 +2008,8 @@ fn expression(
     types: &Types<'_>,
     locals: &Locals,
     scratch: usize,
+    managed: bool,
+    structures: &mut Vec<Vec<u8>>,
 ) -> Result<(), String> {
     match value {
         Rvalue::Operand(it) => operand(out, locals, it)?,
@@ -1822,15 +2035,30 @@ fn expression(
             };
             operand(out, locals, address)?;
         }
+        Rvalue::VariantOf(Operand::Copy(local)) if managed => {
+            let (start, _) = locals.read(local)?;
+            get(out, start)?;
+        }
         Rvalue::Construct(_, 0, fields) => {
             for field in fields {
                 operand(out, locals, field)?;
             }
         }
-        Rvalue::Extract(Operand::Copy(local), 0, field) => {
-            let (start, end) = locals.read(local)?;
-            let Some(fields) = types.fields(locals.ty(Operand::Copy(local))?) else {
-                return Err(format!("unsupported aggregate local {local}"));
+        Rvalue::Extract(Operand::Copy(local), variant, field) if managed || variant == 0 => {
+            let (mut start, end) = locals.read(local)?;
+            let ty = locals.ty(Operand::Copy(local))?;
+            let fields = if managed {
+                let Some(fields) = gc::payload(
+                    out, types, locals, ty, variant, field, &mut start, structures,
+                )?
+                else {
+                    return Ok(());
+                };
+                fields
+            } else {
+                types
+                    .fields(ty, false)
+                    .ok_or_else(|| format!("unsupported aggregate local {local}"))?
             };
             let mut index = start;
             for words in fields.iter().take(field as usize) {

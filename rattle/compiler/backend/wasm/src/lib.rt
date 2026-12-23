@@ -68,6 +68,7 @@ ghost { from std.Option use some };
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Argument {
     Type(Ty),
+    Named(ItemId),
     Const(u64),
     Impl(ItemId),
 }

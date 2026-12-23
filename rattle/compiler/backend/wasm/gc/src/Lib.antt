@@ -1,0 +1,55 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+pub mod Tree
+pub mod Execution
+
+from WasmGC.Tree use emitted, selector
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub record Heap : Type 0 where
+  pub child : ℕ → ℕ → ℕ
+  pub value : ℕ → ℕ
+
+abbrev pub follow : Heap → ℕ → List ℕ → ℕ
+follow h r [] = r
+follow h r (i ∷ tail) = follow h (h.child r i) tail
+
+pub record Relocation (h k : Heap) (move : ℕ → ℕ) : Type 1 where
+  pub live : ℕ → Type 0
+  pub distinct : (x y : ℕ) → live x → live y → move x ≡ move y → x ≡ y
+  pub reachable : (x i : ℕ) → live x → live (h.child x i)
+  pub edge : (x i : ℕ) → live x → move (h.child x i) ≡ k.child (move x) i
+  pub contents : (x : ℕ) → live x → h.value x ≡ k.value (move x)
+
+mod _ {h k : Heap} {move : ℕ → ℕ} (gc : Relocation h k move) where
+  pub relocate : (r : ℕ) (p : List ℕ)
+      → gc.live r
+      → gc.live (follow h r p) × (move (follow h r p) ≡ follow k (move r) p)
+  relocate r [] live = (live, std.Path.refl)
+  relocate r (i ∷ tail) live =
+      let ih = relocate (h.child r i) tail (gc.reachable r i live) in
+      (ih.0, ih.1 ∙ ap (λ x. follow k x tail) (gc.edge r i live))
+
+  pub preserve-place : (r : ℕ) (p : List ℕ) (v : ℕ)
+      → gc.live r
+      → h.value (follow h r p) ≡ v
+      → k.value (follow k (move r) p) ≡ v
+  preserve-place r p v live represents =
+      let step = relocate r p live in
+      sym (gc.contents (follow h r p) step.0 ∙ ap k.value step.1) ∙ represents
+
+abbrev pub PreservesBorrow : List ℕ → ℕ → Type 1
+PreservesBorrow bytes field =
+    (h k : Heap) → (move : ℕ → ℕ) → (gc : Relocation h k move)
+    → (root v : ℕ) → gc.live root
+    → h.value (follow h root [ field, 0 ]) ≡ v
+    → k.value (follow k (move root) [ selector bytes, 0 ]) ≡ v
+
+pub checked-place : (bytes : List ℕ) (left right field : ℕ)
+    → bytes ≡ emitted left right field → PreservesBorrow bytes field
+checked-place bytes left right field checked h k move gc root v live represents =
+    ap (λ i. k.value (follow k (move root) [ i, 0 ])) (ap selector checked)
+    ∙ preserve-place gc root [ field, 0 ] v live represents
