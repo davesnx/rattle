@@ -51,6 +51,8 @@ For the [zlib browser module](../examples/zlib/browser/build.mjs), run from `rat
 
 `--wasm-check compress_bound` checks the bound export without running the layout proofs. It requires the full module's heap reset, so a build of that export alone fails the check.
 
+Add `-O3` to optimize an unproved Wasm build. It simplifies control flow, inlines selected calls and uses the caller's argument ranges to remove redundant overflow checks. Inlining can increase module size. Omit `-O3` for `--wasm-check`, `--incremental` or `--watch`. The Wasm checker accepts only the default instruction sequences.
+
 With `--incremental` or `--watch`, the compiler reuses unchanged crates and writes a complete Wasm module on each successful build. It resolves the requested exports again and follows their calls after each edit. A failed build removes the previous module. Fix the source and rebuild in the same session. Start a new session to change the target, export list, features or limits. Wasm builds reject prebuilt `.rti` inputs.
 
 Exported functions accept and return `i32`, `u32`, `isize` and `usize` as WebAssembly `i32` values. JavaScript sees signed results. Use `result >>> 0` to read an unsigned result. Constants and static initializers use 32-bit pointers and a 32-bit `usize`.

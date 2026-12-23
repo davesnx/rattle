@@ -95,7 +95,7 @@ options of build, object and verdict, which by default make a dev build. That sp
 code, inlines small functions and allocates registers, and compiles quickly:
   --fuel COUNT     how many times its size a dev build's function may have specialized (default: 1024)
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
-  -O3              run every pass, for a release
+  -O3              optimize for release, including on wasm-js
   --profile FILE   with -O3, what ran when the program was last measured
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
@@ -359,7 +359,8 @@ impl<'a> Arguments<'a> {
             if let Some(option) = native_option {
                 return Err(format!("error: wasm-js doesn't take `{option}`"));
             }
-            if arguments.level.is_some()
+            if matches!(arguments.level, Some(Level::Baseline))
+                || arguments.profile.is_some()
                 || arguments.fuel.is_some()
                 || arguments.is_whole_program
                 || !arguments.if_io_tests.is_empty()

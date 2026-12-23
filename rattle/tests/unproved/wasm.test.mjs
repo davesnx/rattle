@@ -33,6 +33,20 @@ pub fn word_bytes() -> usize { BYTES }
 static COUNTER: u32 = 123;
 pub fn read_counter() -> u32 { COUNTER }
 pub fn difference(a: u32, b: u32) -> u32 { a - b }
+pub fn sum(a: u32, b: u32) -> u32 { a + b }
+pub fn safe(n: u32) -> u32 { twice(n & 0x7fffffff) }
+pub fn risk(n: u32) -> u32 { twice(n | 0x7fffffff) }
+pub fn carry(mut n: u32) -> u32 {
+    let mut x = 1;
+    while n != 0 { x = twice(x); n -= 1; }
+    x
+}
+fn select(n: u32) -> u32 {
+    if n == 0 { return 9; }
+    if n == 1 { return 7; }
+    n + 1
+}
+pub fn pair(n: u32) -> u32 { select(n) + select(0) }
 pub fn product(a: i32, b: i32) -> i32 { a * b }
 pub fn unsigned_product(a: u32, b: u32) -> u32 { a * b }
 pub fn square_next(n: u32) -> u32 {
@@ -46,6 +60,25 @@ pub fn bit(n: i32) -> u32 { 1u32 << n }
 pub fn high_byte(n: u32) -> u32 { n >> 24 }
 pub fn quotient(a: i32, b: i32) -> i32 { a / b }
 pub fn unsigned_quotient(a: u32, b: u32) -> u32 { a / b }
+pub fn remaining(length: usize, index: usize) -> usize { length - index - 1 }
+pub fn chunks(x: u32) -> u32 { x / 1 + (x / 2147483648) }
+pub fn shared(x: u32, y: u32) -> u32 { (x ^ y) / 8 + (x ^ y) / 4 }
+pub fn scan(mut x: u32, scale: u32, mut n: u32) -> u32 {
+    let mut sum = 0;
+    while n != 0 {
+        sum += (scale / 16) ^ (x / 4);
+        if x == 0 { break; }
+        x -= 1;
+        sum += x / 4;
+        n -= 1;
+    }
+    sum
+}
+pub fn maybe_divide(x: u32, d: u32, mut n: u32) -> u32 {
+    let mut result = 0;
+    while n != 0 { result += x / d; n -= 1; }
+    result
+}
 pub fn unsupported(n: u32) -> u32 { n % 2 }
 pub fn reachable(n: u32) -> u32 { unsupported(n) }
 unsafe extern "Rattle" { pub safe fn platform() -> i32; }
@@ -143,6 +176,8 @@ pub fn spread(n: u32) -> u32 {
     if n > 2000000 { return 0; }
     n * 4096 + 7
 }
+pub fn packed(n: u32) -> u32 { 10 * n + 5 }
+pub fn beyond(n: u32) -> u32 { 10 * n + 6 }
 pub fn summed(limit: u32) -> u32 {
     if limit > 1000 { return 0; }
     let mut total = 0;
@@ -171,11 +206,11 @@ pub fn repeated(mut a: u32, b: u32) -> u32 {
 }
 `);
 
-    function build(names, failure, threads = 4) {
+    function build(names, failure, threads = 4, options = []) {
         const result = spawnSync(compiler, [
             "build", "--unproved", "--target", "wasm-js", "--threads", String(threads),
             "--crate-name", "app", "--library-crates", "core", "--output", output,
-            ...names.flatMap(name => ["--wasm-export", name]),
+            ...options, ...names.flatMap(name => ["--wasm-export", name]),
             "core=core.rt", "app=app.rt,core",
         ], { cwd, encoding: "utf8" });
         assert.ifError(result.error);
@@ -272,6 +307,14 @@ pub fn repeated(mut a: u32, b: u32) -> u32 {
     assert(ranged < readFileSync(output).length);
     assert.equal(spread(1048575) >>> 0, 4294963207);
     assert.throws(() => spread(1048576), WebAssembly.RuntimeError);
+    const { packed } = build(["packed"]);
+    const packedSize = readFileSync(output).length;
+    assert.equal(packed(429496729) >>> 0, 0xffffffff);
+    assert.throws(() => packed(429496730), WebAssembly.RuntimeError);
+    const { beyond } = build(["beyond"]);
+    assert(packedSize < readFileSync(output).length);
+    assert.equal(beyond(429496728) >>> 0, 4294967286);
+    assert.throws(() => beyond(429496729), WebAssembly.RuntimeError);
     const loops = build(["summed", "doubled", "scaled_product"]);
     assert.equal(loops.summed(1000), 499500);
     assert.equal(loops.doubled(31) >>> 0, 0x80000000);
@@ -323,6 +366,52 @@ pub fn repeated(mut a: u32, b: u32) -> u32 {
     const flowBytes = readFileSync(output);
     build(names, undefined, 1);
     assert.deepEqual(readFileSync(output), flowBytes);
+    const release = names => build(names, undefined, 4, ["-O3"]);
+    const kernels = ["remaining", "chunks", "shared", "scan", "maybe_divide"];
+    const baseline = build(kernels);
+    const fast = release(kernels);
+    for (const n of [0, 1, 2, 8]) {
+        for (const x of [0, 1, 4, 31, 101]) {
+            assert.equal(fast.scan(x, 0xfedcba98, n), baseline.scan(x, 0xfedcba98, n));
+            assert.equal(fast.shared(x, 0xffffffff), baseline.shared(x, 0xffffffff));
+        }
+    }
+    assert.equal(fast.maybe_divide(7, 0, 0), 0);
+    assert.throws(() => fast.maybe_divide(7, 0, 1), WebAssembly.RuntimeError);
+    assert.equal(fast.chunks(0x80000000) >>> 0, 0x80000001);
+    assert.throws(() => fast.chunks(0xffffffff), WebAssembly.RuntimeError);
+    for (const length of [0, 1, 42, 0xffffffff]) {
+        if (length) assert.equal(fast.remaining(length, length - 1), 0);
+        assert.throws(() => fast.remaining(length, length), WebAssembly.RuntimeError);
+        if (length < 0xffffffff) assert.throws(() => fast.remaining(length, length + 1), WebAssembly.RuntimeError);
+    }
+    const optimized = release([...names, "sum", "difference", "pair", "carry", "odd", "packed", "beyond"]);
+    for (const n of [0, 1, 2, 3, 7, 100]) {
+        for (const name of names) assert.equal(optimized[name](n, 1), flow[name](n, 1));
+    }
+    assert.equal(optimized.pair(0), 18);
+    assert.equal(optimized.pair(1), 16);
+    assert.equal(optimized.pair(5), 15);
+    assert.throws(() => optimized.pair(0xffffffff), WebAssembly.RuntimeError);
+    assert.equal(optimized.odd(20), 41);
+    assert.equal(optimized.packed(429496729) >>> 0, 0xffffffff);
+    assert.throws(() => optimized.packed(429496730), WebAssembly.RuntimeError);
+    assert.throws(() => optimized.beyond(429496729), WebAssembly.RuntimeError);
+    assert.equal(optimized.carry(31) >>> 0, 0x80000000);
+    assert.throws(() => optimized.carry(32), WebAssembly.RuntimeError);
+    for (const a of [0, 1, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff]) {
+        for (const b of [0, 1, 0x80000000, 0xffffffff]) {
+            for (const [op, expected] of [[optimized.sum, a + b], [optimized.difference, a - b]]) {
+                if (expected < 0 || expected > 0xffffffff) assert.throws(() => op(a, b), WebAssembly.RuntimeError);
+                else assert.equal(op(a, b) >>> 0, expected);
+            }
+        }
+    }
+    assert.equal(release(["safe"]).safe(0xffffffff) >>> 0, 0xfffffffe);
+    const specialized = readFileSync(output).length;
+    assert.throws(() => release(["risk"]).risk(0x80000000), WebAssembly.RuntimeError);
+    assert(specialized < readFileSync(output).length);
+    build(["indirect_user"], /foreign/, 4, ["-O3"]);
     build(["guarded", "is_zero"], /unsupported result Bool/);
     build(["check"], /unsupported parameter Bool/);
     build(["nested_unsupported"], /unsupported.*Rem/);
@@ -387,10 +476,11 @@ test("zlib compress_bound at stored block boundaries", (t) => {
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const source = resolve(import.meta.dirname, "../../examples/zlib/zip/src/wasm.rt");
     const output = join(cwd, "bound.wasm");
-    const result = spawnSync(compiler, [
+    const args = [
         "build", "--unproved", "--target", "wasm-js", "--crate-name", "zip",
         "--wasm-export", "compress_bound", "--output", output, `zip=${source}`,
-    ], { cwd, encoding: "utf8" });
+    ];
+    const result = spawnSync(compiler, args, { cwd, encoding: "utf8" });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     const module = new WebAssembly.Module(readFileSync(output));
@@ -403,6 +493,10 @@ test("zlib compress_bound at stored block boundaries", (t) => {
     assert.equal(compress_bound(65536), 65552);
     assert.equal(compress_bound(131070), 131091);
     assert.equal(compress_bound(0x7fffffff) >>> 0, 2147647498);
+    const checked = spawnSync(compiler, [...args, "-O3", "--wasm-check", "compress_bound"], { cwd, encoding: "utf8" });
+    assert.equal(checked.status, 1);
+    assert.match(checked.stderr, /omit -O3/);
+    assert.equal(existsSync(output), false);
 });
 
 const stackTop = 16 * 1024 * 1024;

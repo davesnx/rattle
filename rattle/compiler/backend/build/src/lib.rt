@@ -34,6 +34,7 @@ use limits::CompilationConfig;
 use link::Rope;
 use mir_library::Bodies;
 use mir_optimizer::Outgrown;
+pub use mir_optimizer::{Writer, control};
 use o3_worker::Worker;
 use object::Definition;
 use pool::Pool;

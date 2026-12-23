@@ -31,4 +31,6 @@ mod worker;
 mod writer;
 
 pub use heuristics::{Budget, Outgrown};
+pub use passes::control::control;
 pub use waves::{rewrite, rewrite_by};
+pub use writer::Writer;
