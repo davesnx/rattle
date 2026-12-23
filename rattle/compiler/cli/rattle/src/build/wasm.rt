@@ -10,7 +10,7 @@ mod layouts;
 ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 use base::ItemId;
-use cli::arguments::Arguments;
+use cli::arguments::{Arguments, Level};
 use cli::disk;
 use codegen::{Named, Unit};
 use driver::Session;
@@ -139,6 +139,11 @@ fn emit(
 ) -> Result<(Vec<u8>, Option<antt::Module>), String> {
     let names = &args.wasm_exports;
     let check = args.wasm_check;
+    if check.is_some() && matches!(args.level(), Level::O3) {
+        return Err(String::from(
+            "error: --wasm-check requires the default Wasm lowering; omit -O3",
+        ));
+    }
     let mut functions: HashMap<ItemId, &Named<PackedFunction>> = HashMap::new();
     let mut declarations = HashMap::new();
     let mut forbidden = HashSet::new();
@@ -164,6 +169,17 @@ fn emit(
         }
     }
 
+    let mut candidates = HashMap::new();
+    let optimize = matches!(args.level(), Level::O3);
+    if optimize {
+        for (&id, named) in &functions {
+            if !forbidden.contains(&id) {
+                if let Some(cost) = inline_cost(named.item().get()) {
+                    candidates.insert(id, (named.item(), cost));
+                }
+            }
+        }
+    }
     let mut next = Reachable {
         numbers: HashMap::new(),
         order: Vec::new(),
@@ -205,6 +221,9 @@ fn emit(
             index < names.len(),
             &mut signatures,
             &mut next,
+            optimize,
+            &candidates,
+            None,
         )
         .map_err(|why| format!("error: wasm-js can't compile `{name}`: {why}"))?;
         unsigned(&mut indices, index)?;
@@ -738,6 +757,153 @@ fn word_member(types: &Types<'_>, mut place: mir::Place<'_>) -> Option<(u32, u32
 }
 
 #[never_panics]
+fn inline_cost(function: Function<'_>) -> Option<usize> {
+    if function.generics.parameter_count != 0
+        || !matches!(function.entry, Entry::Start)
+        || !integer(function.result)
+        || function.variables.len() > 128
+        || function.parameters.len() > 16
+    {
+        return None;
+    }
+    let mut cost = 0usize;
+    let mut loads = 0usize;
+    for statement in mir::AllStatements::new(function.body) {
+        if matches!(&statement, Statement::Assign(_, Rvalue::Load(_))) {
+            loads = loads.saturating_add(1);
+        }
+        cost = cost.saturating_add(1);
+        if cost > 160
+            || loads >= 4
+            || matches!(
+            statement, Statement::Loop(_) | Statement::WithStorage(..)
+                | Statement::Store(..) | Statement::Bulk(..)
+        ) {
+            return None;
+        }
+    }
+    Some(cost)
+}
+
+type Calculation = (BinaryOp, Operand, Operand);
+
+#[never_panics]
+fn shift(op: BinaryOp, right: Operand) -> Option<u32> {
+    if let (BinaryOp::Div(Mode::Strict), Operand::Constant(_, n)) = (op, right) {
+        if n > 0 && n <= u32::MAX as u64 && n & n.saturating_sub(1) == 0 {
+            return Some(n.trailing_zeros());
+        }
+    }
+    None
+}
+
+#[never_panics]
+fn calculate(
+    out: &mut Vec<u8>,
+    locals: &Locals,
+    (op, left, right): Calculation,
+) -> Result<(), String> {
+    operand(out, locals, left)?;
+    if let Some(amount) = shift(op, right) {
+        if amount != 0 {
+            constant(out, amount);
+            out.push(0x76);
+        }
+    } else {
+        operand(out, locals, right)?;
+        out.push(match op {
+            BinaryOp::BitAnd => 0x71,
+            BinaryOp::BitOr => 0x72,
+            BinaryOp::BitXor => 0x73,
+            _ => return Err(String::from("unsupported invariant expression")),
+        });
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn pure(value: &Rvalue<'_>) -> Option<Calculation> {
+    if let Rvalue::Binary(op, ty, left, right) = value {
+        if ranges::narrow(*ty)
+            && (matches!(*op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+                || shift(*op, *right).is_some())
+        {
+            return Some((*op, *left, *right));
+        }
+    }
+    None
+}
+
+#[never_panics]
+fn hoist(
+    body: Body<'_>,
+    locals: &Locals,
+    out: &mut Vec<u8>,
+    variables: &mut Vec<u8>,
+    parameters: usize,
+    depth: usize,
+    invariants: &mut Vec<(Calculation, usize, usize)>,
+) -> Result<(), String> {
+    let mut changed = HashSet::new();
+    for statement in mir::AllStatements::new(body.clone()) {
+        match statement {
+            Statement::Assign(local, _)
+            | Statement::WithStorage(local, ..)
+            | Statement::Call(local, ..)
+            | Statement::Bulk(local, ..) => {
+                changed.insert(local);
+            }
+            _ => {}
+        }
+    }
+    for statement in mir::AllStatements::new(body) {
+        let Statement::Assign(_, value) = statement else {
+            continue
+        };
+        let Some(key) = pure(&value) else { continue };
+        if invariants.len() >= 16 || invariants.iter().any(|&(other, _, _)| other == key) {
+            continue;
+        }
+        let mut stable = true;
+        for value in [key.1, key.2] {
+            if let Operand::Copy(id) = value {
+                if changed.contains(&id) || locals.read(id).is_err() {
+                    stable = false;
+                }
+            }
+        }
+        if stable {
+            let slot = parameters.saturating_add(variables.len());
+            variables.push(0x7f);
+            calculate(out, locals, key)?;
+            out.push(0x21);
+            unsigned(out, slot)?;
+            invariants.push((key, slot, depth));
+        }
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn loop_exit(yes: &Body<'_>, no: &Body<'_>) -> Option<bool> {
+    let mut body = if yes.is_empty() {
+        no.clone()
+    } else if no.is_empty() {
+        yes.clone()
+    } else {
+        return None
+    };
+    let Statement::Exit(1) = body.next()? else {
+        return None
+    };
+    if body.is_empty() {
+        Some(yes.is_empty())
+    } else {
+        None
+    }
+}
+
+#[never_panics]
 fn encode<'a>(
     function: Function<'a>,
     arguments: Vec<Argument>,
@@ -746,6 +912,9 @@ fn encode<'a>(
     exported: bool,
     signatures: &mut Vec<u8>,
     next: &mut Reachable,
+    optimize: bool,
+    candidates: &HashMap<ItemId, (&PackedFunction, usize)>,
+    inline: Option<(usize, &mut Vec<u8>, &[ranges::Range])>,
 ) -> Result<Vec<u8>, String> {
     if function.generics.parameter_count as usize != arguments.len()
         || !matches!(function.entry, Entry::Start)
@@ -768,6 +937,10 @@ fn encode<'a>(
         lang,
         declarations,
     };
+    let base = match &inline {
+        Some((offset, _, _)) => *offset,
+        None => 0,
+    };
     let mut parameters = Vec::new();
     let mut buffers = Vec::new();
     let mut indices = Vec::new();
@@ -789,11 +962,16 @@ fn encode<'a>(
                 parameters.push(wasm_type(word));
             }
         }
-        indices.push(Some((start, parameters.len())));
+        indices.push(Some((
+            base.saturating_add(start),
+            base.saturating_add(parameters.len()),
+        )));
         local_types.push(types.resolve(ty));
     }
-    signatures.push(0x60);
-    bytes(signatures, &parameters)?;
+    if inline.is_none() {
+        signatures.push(0x60);
+        bytes(signatures, &parameters)?;
+    }
     if exported && !integer(function.result) {
         return Err(format!("unsupported result {:?}", function.result));
     }
@@ -806,7 +984,9 @@ fn encode<'a>(
             returns.push(wasm_type(word));
         }
     }
-    bytes(signatures, &returns)?;
+    if inline.is_none() {
+        bytes(signatures, &returns)?;
+    }
     let parameter_count = indices.len();
     let mut initialized = vec![true; indices.len()];
     let mut variables = Vec::new();
@@ -814,13 +994,19 @@ fn encode<'a>(
         local_types.push(types.resolve(ty));
         initialized.push(false);
         if let Some(fields) = types.fields(ty) {
-            let start = parameters.len().saturating_add(variables.len());
+            let start = base
+                .saturating_add(parameters.len())
+                .saturating_add(variables.len());
             for field in fields {
                 for word in field {
                     variables.push(wasm_type(word));
                 }
             }
-            indices.push(Some((start, parameters.len().saturating_add(variables.len()))));
+            indices.push(Some((
+                start,
+                base.saturating_add(parameters.len())
+                    .saturating_add(variables.len()),
+            )));
         } else {
             indices.push(None);
         }
@@ -899,7 +1085,9 @@ fn encode<'a>(
         }
         layouts.push((sizes, parameter_count, returns.len(), members));
     }
-    let selector = parameters.len().saturating_add(variables.len());
+    let selector = base
+        .saturating_add(parameters.len())
+        .saturating_add(variables.len());
     let scratch = selector.saturating_add(1);
     let mut locals = Locals {
         indices,
@@ -908,36 +1096,59 @@ fn encode<'a>(
     };
     variables.extend_from_slice(&[0x7f, 0x7e]);
     let mut out = Vec::new();
-    let mut runs = Vec::new();
-    let mut count = 0usize;
-    let mut start = 0usize;
-    while let Some(&ty) = variables.get(start) {
-        let mut end = start.saturating_add(1);
-        while variables.get(end) == Some(&ty) {
-            end = end.saturating_add(1);
+    let nested = inline.is_some();
+    let mut inputs: &[ranges::Range] = &[];
+    if let Some((_, slots, facts)) = inline {
+        inputs = facts;
+        slots.extend_from_slice(&parameters);
+        slots.extend_from_slice(&variables);
+        for index in (base..base.saturating_add(parameters.len())).rev() {
+            out.push(0x21);
+            unsigned(&mut out, index)?;
         }
-        unsigned(&mut runs, end.saturating_sub(start))?;
-        runs.push(ty);
-        start = end;
-        count = count.saturating_add(1);
+        out.extend_from_slice(&[0x02, 0x7f]);
     }
-    unsigned(&mut out, count)?;
-    out.append(&mut runs);
     if exported {
         next.entries.push((parameters.len(), buffers));
     }
-    let word = memory::word(
-        &types,
-        &locals.types,
-        parameter_count,
-        function.body.clone(),
-    );
+    let word = if nested {
+        None
+    } else {
+        memory::word(
+            &types,
+            &locals.types,
+            parameter_count,
+            function.body.clone(),
+        )
+    };
     if let Some(memory::WordAccess::Write) = word {
         memory::word_path(&mut out, true);
     }
-    let fits = ranges::fitting(function.body.clone(), &locals.types);
+    let mut rewritten = backend::Writer::new();
+    let mut body = function.body;
+    if optimize && word.is_none() && locals.types.len() <= u32::MAX as usize {
+        let mut lent = false;
+        backend::control(
+            body,
+            true,
+            function.result,
+            locals.types.len() as u32,
+            &mut rewritten,
+            &mut lent,
+        );
+        body = rewritten.body.as_body();
+    }
+    let mut calls = Vec::new();
+    let mut call = 0usize;
+    let mut budget = if optimize && !nested { 256usize } else { 0 };
+    let fits = ranges::fitting(
+        body.clone(),
+        &locals.types,
+        inputs,
+        if budget > 0 { Some(&mut calls) } else { None },
+    );
     let mut operations = 0usize;
-    let mut walk = Walk::new(function.body);
+    let mut walk = Walk::new(body);
     let mut destinations = Vec::new();
     let mut depth = 0usize;
     let mut storage = 0u32;
@@ -946,12 +1157,17 @@ fn encode<'a>(
     // through joins and back edges when more checks matter.
     let mut tests: Vec<(u32, Operand, Operand, bool)> = Vec::new();
     let mut ordered: Vec<Option<(Operand, Operand, bool)>> = Vec::new();
+    let mut invariants = Vec::new();
+    let mut available: Vec<(Calculation, u32)> = Vec::new();
+    let mut subtraction: Option<(u32, usize)> = None;
     loop {
+        let previous = subtraction.take();
         let Some(statement) = walk.next() else {
             let Some(frame) = walk.leave() else {
                 break;
             };
             tests.clear();
+            available.clear();
             match frame {
                 Frame::Destination => match destinations.pop() {
                     Some(Destination::Block(_, _, incoming)) => merge(
@@ -997,6 +1213,9 @@ fn encode<'a>(
             }
             out.push(0x0b);
             depth = depth.saturating_sub(1);
+            while matches!(invariants.last(), Some((_, _, level)) if *level > depth) {
+                invariants.pop();
+            }
             continue;
         };
         let (assigned, test, straight) = match &statement {
@@ -1019,12 +1238,20 @@ fn encode<'a>(
             _ => (None, None, false),
         };
         let looping = matches!(&statement, Statement::Loop(_));
+        let calculation = match &statement {
+            Statement::Assign(_, value) if optimize => pure(value),
+            _ => None,
+        };
         let mut fitted = false;
         if let Statement::Assign(_, Rvalue::Binary(op, ty, ..)) = &statement {
             if ranges::narrow(*ty) && ranges::strict(*op) {
                 fitted = matches!(fits.get(operations), Some(true));
                 operations = operations.saturating_add(1);
             }
+        }
+        let site = call;
+        if matches!(&statement, Statement::Call(..) | Statement::Bulk(..)) {
+            call = call.saturating_add(1);
         }
         match statement {
             Statement::WithStorage(local, ty, body) => {
@@ -1084,6 +1311,23 @@ fn encode<'a>(
                 memory::allocate(&mut out, &locals, size, selector)?;
                 locals.assign(&mut out, local)?;
             }
+            Statement::Assign(local, _) if calculation.is_some() => {
+                let Some(key) = calculation else {
+                    return Err(String::from("missing expression"))
+                };
+                if let Some(&(_, slot, _)) = invariants.iter().find(|&&(other, _, _)| other == key)
+                {
+                    get(&mut out, slot)?;
+                } else if let Some(&(_, source)) = available
+                    .iter()
+                    .find(|&&(other, _)| other == key)
+                {
+                    operand(&mut out, &locals, Operand::Copy(source))?;
+                } else {
+                    calculate(&mut out, &locals, key)?;
+                }
+                locals.assign(&mut out, local)?;
+            }
             Statement::Assign(local, Rvalue::Binary(op, _, left, right)) if fitted => {
                 operand(&mut out, &locals, left)?;
                 operand(&mut out, &locals, right)?;
@@ -1111,6 +1355,70 @@ fn encode<'a>(
                     out.push(0x6a);
                     locals.assign(&mut out, local)?;
                 }
+            Statement::Assign(local, Rvalue::Binary(BinaryOp::Sub(Mode::Strict), ty, left, right))
+                if optimize && ranges::narrow(ty) => {
+                if let (Some((source, position)), Operand::Copy(id), Operand::Constant(_, 1)) = (
+                    previous, left, right,
+                )
+                    && source == id
+                {
+                    let Some(compare) = out.get_mut(position) else {
+                        return Err(String::from("missing bounds comparison"))
+                    };
+                    *compare = 0x4d;
+                } else {
+                    operand(&mut out, &locals, left)?;
+                    operand(&mut out, &locals, right)?;
+                    if !nested {
+                        subtraction = Some((local, out.len()));
+                    }
+                    out.push(0x49);
+                    trap_if(&mut out);
+                }
+                operand(&mut out, &locals, left)?;
+                operand(&mut out, &locals, right)?;
+                out.push(0x6b);
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Assign(local, Rvalue::Binary(BinaryOp::Add(Mode::Strict), ty, left, right))
+                if optimize && ranges::narrow(ty) => {
+                operand(&mut out, &locals, left)?;
+                operand(&mut out, &locals, right)?;
+                out.extend_from_slice(&[0x6a, 0x22]);
+                unsigned(&mut out, selector)?;
+                operand(&mut out, &locals, left)?;
+                out.push(0x49);
+                trap_if(&mut out);
+                get(&mut out, selector)?;
+                locals.assign(&mut out, local)?;
+            }
+            Statement::Assign(
+                local,
+                Rvalue::Binary(
+                    BinaryOp::Mul(Mode::Strict),
+                    ty,
+                    Operand::Constant(_, factor),
+                    value,
+                ),
+            )
+            | Statement::Assign(
+                local,
+                Rvalue::Binary(
+                    BinaryOp::Mul(Mode::Strict),
+                    ty,
+                    value,
+                    Operand::Constant(_, factor),
+                ),
+            ) if optimize && ranges::narrow(ty) && factor > 1 && factor <= u32::MAX as u64 => {
+                operand(&mut out, &locals, value)?;
+                constant(&mut out, (u32::MAX as u64 / factor) as u32);
+                out.push(0x4b);
+                trap_if(&mut out);
+                operand(&mut out, &locals, value)?;
+                constant(&mut out, factor as u32);
+                out.push(0x6c);
+                locals.assign(&mut out, local)?;
+            }
             Statement::Assign(local, value) => {
                 expression(&mut out, value, &types, &locals, scratch)?;
                 locals.assign(&mut out, local)?;
@@ -1126,11 +1434,64 @@ fn encode<'a>(
                 for argument in arguments {
                     operand(&mut out, &locals, argument)?;
                 }
-                out.push(0x10);
-                unsigned(&mut out, next.include((id, specialization)))?;
+                match candidates.get(&id) {
+                    Some(&(callee, cost))
+                        if budget > 0
+                            && cost <= budget
+                            && specialization.is_empty()
+                            && (cost <= 16
+                                || destinations
+                                    .iter()
+                                    .any(|d| matches!(d, Destination::Loop(..)))) => {
+                        budget = budget.saturating_sub(cost);
+                        let offset = parameters.len().saturating_add(variables.len());
+                        let facts = match calls.get(site) {
+                            Some(values) => values.as_slice(),
+                            None => &[],
+                        };
+                        let code = encode(
+                            callee.get(),
+                            specialization,
+                            lang,
+                            declarations,
+                            false,
+                            signatures,
+                            next,
+                            optimize,
+                            candidates,
+                            Some((offset, &mut variables, facts)),
+                        )?;
+                        out.extend_from_slice(&code);
+                    }
+                    _ => {
+                        out.push(0x10);
+                        unsigned(&mut out, next.include((id, specialization)))?;
+                    }
+                }
                 locals.assign(&mut out, local)?;
             }
             Statement::Cond(condition, yes, no) => {
+                if optimize
+                    && matches!(destinations.last(), Some(Destination::Loop(..)))
+                    && let Some(invert) = loop_exit(&yes, &no)
+                    && let Some(index) = destinations.len().checked_sub(2)
+                    && let Some(Destination::Block(label, keep, incoming)) = destinations.get_mut(
+                        index,
+                    )
+                    && *keep == storage
+                    && *label <= depth
+                {
+                    merge(incoming, &locals.initialized);
+                    operand(&mut out, &locals, condition)?;
+                    if invert {
+                        out.push(0x45);
+                    }
+                    out.push(0x0d);
+                    unsigned(&mut out, depth.saturating_sub(*label))?;
+                    tests.clear();
+                    available.clear();
+                    continue;
+                }
                 let mut fact = None;
                 if let Operand::Copy(tested) = condition {
                     for &(local, low, high, strict) in &tests {
@@ -1170,6 +1531,17 @@ fn encode<'a>(
                 walk.enter(body, Frame::Destination);
             }
             Statement::Loop(body) => {
+                if optimize && !nested {
+                    hoist(
+                        body.clone(),
+                        &locals,
+                        &mut out,
+                        &mut variables,
+                        parameters.len(),
+                        depth.saturating_add(1),
+                        &mut invariants,
+                    )?;
+                }
                 out.extend_from_slice(&[0x03, 0x40]);
                 depth = depth.saturating_add(1);
                 destinations.push(Destination::Loop(depth, storage));
@@ -1201,7 +1573,12 @@ fn encode<'a>(
             Statement::Return(value) => {
                 operand(&mut out, &locals, value)?;
                 memory::release(&mut out, storage, 0);
-                out.push(0x0f);
+                if nested {
+                    out.push(0x0c);
+                    unsigned(&mut out, depth)?;
+                } else {
+                    out.push(0x0f);
+                }
                 locals.initialized = None;
             }
             Statement::Label(_) => {}
@@ -1219,9 +1596,26 @@ fn encode<'a>(
         }
         if !straight {
             tests.clear();
+            available.clear();
         }
         if let Some(local) = assigned {
             let stale = Operand::Copy(local);
+            if optimize {
+                let mut index = available.len();
+                while index > 0 {
+                    index = index.saturating_sub(1);
+                    if let Some(&(key, source)) = available.get(index) {
+                        if source == local || key.1 == stale || key.2 == stale {
+                            available.swap_remove(index);
+                        }
+                    }
+                }
+                if let Some(key) = calculation {
+                    if key.1 != stale && key.2 != stale && available.len() < 32 {
+                        available.push((key, local));
+                    }
+                }
+            }
             let mut kept = Vec::new();
             for &(tested, low, high, strict) in &tests {
                 if tested != local && low != stale && high != stale {
@@ -1246,11 +1640,33 @@ fn encode<'a>(
     if locals.initialized.is_some() {
         return Err(String::from("function can fall through without returning"));
     }
+    if nested {
+        out.extend_from_slice(&[0, 0x0b]);
+        return Ok(out);
+    }
     if let Some(memory::WordAccess::Read) = word {
         out = vec![0u8];
         memory::word_path(&mut out, false);
     } else {
         out.extend_from_slice(&[0, 0x0b]);
+        let mut runs = Vec::new();
+        let mut count = 0usize;
+        let mut start = 0usize;
+        while let Some(&ty) = variables.get(start) {
+            let mut end = start.saturating_add(1);
+            while variables.get(end) == Some(&ty) {
+                end = end.saturating_add(1);
+            }
+            unsigned(&mut runs, end.saturating_sub(start))?;
+            runs.push(ty);
+            start = end;
+            count = count.saturating_add(1);
+        }
+        let mut header = Vec::new();
+        unsigned(&mut header, count)?;
+        header.append(&mut runs);
+        header.append(&mut out);
+        out = header;
     }
     Ok(out)
 }

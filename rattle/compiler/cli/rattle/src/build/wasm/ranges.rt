@@ -12,7 +12,7 @@ const ROUNDS: usize = 8;
 /// How often a function's loops may be walked again before every further loop gives up its ranges.
 const WALKS: usize = 256;
 
-type Range = (u64, u64);
+pub(super) type Range = (u64, u64);
 
 /// Each local's range, or nothing where control can't reach.
 type State = Option<Vec<Range>>;
@@ -32,8 +32,8 @@ enum Frame<'a> {
     Case(List<'a, Arm<'a>>, Body<'a>, State, State),
     Default(State),
     Block,
-    /// The loop's body, the state at its top, its first operation and the rounds so far.
-    Loop(Body<'a>, State, usize, usize),
+    /// The loop's body, entry state, first operation, first call and rounds so far.
+    Loop(Body<'a>, State, usize, usize, usize),
     Storage,
 }
 
@@ -119,7 +119,14 @@ fn binary(op: BinaryOp, a: Range, b: Range, amount: Option<u64>) -> (Range, bool
             if high <= MAX {
                 ((a.0.saturating_mul(b.0), high), true)
             } else if matches!(mode, Mode::Strict) {
-                ((a.0.saturating_mul(b.0).min(MAX), MAX), false)
+                let upper = if a.0 == a.1 && a.0 != 0 {
+                    MAX.saturating_sub(MAX % a.0)
+                } else if b.0 == b.1 && b.0 != 0 {
+                    MAX.saturating_sub(MAX % b.0)
+                } else {
+                    MAX
+                };
+                ((a.0.saturating_mul(b.0).min(upper), upper), false)
             } else {
                 ((0, MAX), false)
             }
@@ -349,12 +356,24 @@ fn forget(
 /// For each strict addition, subtraction and multiplication of 32-bit unsigned numbers, in the
 /// order of the statements, whether its result always fits.
 #[never_panics]
-pub(super) fn fitting<'a>(body: Body<'a>, types: &[Ty]) -> Vec<bool> {
+pub(super) fn fitting<'a>(
+    body: Body<'a>,
+    types: &[Ty],
+    inputs: &[Range],
+    mut calls: Option<&mut Vec<Vec<Range>>>,
+) -> Vec<bool> {
     let mut tops = Vec::new();
     for &ty in types {
         tops.push(if narrow(ty) { (0, MAX) } else { UNKNOWN });
     }
-    let mut state: State = Some(tops.clone());
+    let mut entry = tops.clone();
+    for (slot, &input) in entry.iter_mut().zip(inputs.iter()) {
+        if slot.1 == MAX && input.1 <= MAX {
+            *slot = input;
+        }
+    }
+    let mut state: State = Some(entry);
+    let mut call = 0usize;
     let mut fits: Vec<bool> = Vec::new();
     let mut count = 0usize;
     let mut tests: Vec<(u32, BinaryOp, Operand, Operand)> = Vec::new();
@@ -390,7 +409,7 @@ pub(super) fn fitting<'a>(body: Body<'a>, types: &[Ty]) -> Vec<bool> {
                         join(&mut state, &incoming);
                     }
                 }
-                Frame::Loop(body, head, first, rounds) => {
+                Frame::Loop(body, head, first, first_call, rounds) => {
                     let mut back = match destinations.pop() {
                         Some(Destination::Loop(back)) => back,
                         _ => None,
@@ -422,11 +441,12 @@ pub(super) fn fitting<'a>(body: Body<'a>, types: &[Ty]) -> Vec<bool> {
                         }
                     }
                     count = first;
+                    call = first_call;
                     destinations.push(Destination::Loop(None));
                     state = next.clone();
                     walk.enter(
                         body.clone(),
-                        Frame::Loop(body, next, first, rounds.saturating_add(1)),
+                        Frame::Loop(body, next, first, first_call, rounds.saturating_add(1)),
                     );
                 }
                 Frame::Storage => {}
@@ -523,7 +543,21 @@ pub(super) fn fitting<'a>(body: Body<'a>, types: &[Ty]) -> Vec<bool> {
                     }
                 }
             }
-            Statement::Call(local, ..) | Statement::Bulk(local, ..) => {
+            Statement::Call(local, _, args) | Statement::Bulk(local, _, args) => {
+                if let Some(sites) = &mut calls {
+                    if sites.len() == call {
+                        sites.push(Vec::new());
+                    }
+                    if let Some(site) = sites.get_mut(call) {
+                        site.clear();
+                        if let Some(current) = &state {
+                            for value in args {
+                                site.push(range(current, value));
+                            }
+                        }
+                    }
+                    call = call.saturating_add(1);
+                }
                 forget(&mut tests, &mut origins, local);
                 if let Some(ranges) = &mut state {
                     if let (Some(slot), Some(&top)) = (
@@ -577,7 +611,7 @@ pub(super) fn fitting<'a>(body: Body<'a>, types: &[Ty]) -> Vec<bool> {
                 origins.clear();
                 destinations.push(Destination::Loop(None));
                 let head = state.clone();
-                walk.enter(body.clone(), Frame::Loop(body, head, count, 0));
+                walk.enter(body.clone(), Frame::Loop(body, head, count, call, 0));
             }
             Statement::Exit(n) => {
                 tests.clear();
